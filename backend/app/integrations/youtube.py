@@ -1,0 +1,199 @@
+import asyncio
+import logging
+import re
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+from yt_dlp import YoutubeDL
+
+logger = logging.getLogger(__name__)
+
+
+YOUTUBE_OEMBED_ENDPOINT = "https://www.youtube.com/oembed"
+
+
+def get_video_id(url: str) -> str | None:
+    parsed = urlparse(url)
+    if parsed.hostname in {"youtu.be", "www.youtu.be"}:
+        return parsed.path.strip("/").split("/", 1)[0] or None
+
+    video_id = parse_qs(parsed.query).get("v", [None])[0]
+    if video_id:
+        return video_id
+
+    path_parts = parsed.path.strip("/").split("/")
+    if len(path_parts) == 2 and path_parts[0] in {"embed", "shorts", "live"}:
+        return path_parts[1]
+    return None
+
+
+class YouTubeIntegration:
+    async def inspect(self, url: str) -> dict:
+        # oEmbed remains useful when yt-dlp cannot retrieve playable formats.
+        try:
+            extracted = await asyncio.to_thread(self._extract, url, False, None, None)
+            formats = self._public_formats(extracted)
+            return {
+                "accepted": True,
+                "id": str(extracted.get("id") or get_video_id(url) or "youtube"),
+                "title": extracted.get("title") or "YouTube video",
+                "thumbnail_url": extracted.get("thumbnail"),
+                "formats": formats,
+                "download_available": bool(formats),
+                "metadata_only": not bool(formats),
+                "availability_message": (
+                    None if formats else "YouTube did not provide public downloadable formats for this video."
+                ),
+            }
+        except Exception as exc:
+            logger.warning("yt-dlp metadata extraction failed for YouTube URL: %s", exc)
+            message = str(exc).lower()
+            if "sign in to confirm" in message or "not a bot" in message:
+                availability_message = (
+                    "YouTube requires sign-in verification for this video. MediaFlow cannot retrieve its formats without bypassing that restriction."
+                )
+            else:
+                availability_message = (
+                    "YouTube's public formats could not be retrieved. This link is available as a metadata preview only."
+                )
+            return await self._oembed(url, availability_message)
+
+    @staticmethod
+    def _extract(
+        url: str,
+        download: bool,
+        output: str | None = None,
+        max_filesize: int | None = None,
+    ) -> dict:
+        options = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "ignoreerrors": False,
+            "socket_timeout": 20,
+            "retries": 2,
+            "fragment_retries": 2,
+            "nocheckcertificate": False,
+            "cookiefile": None,
+            "cookiesfrombrowser": None,
+            "allow_unplayable_formats": False,
+            "extractor_args": {},
+            "remote_components": ["ejs:github"],
+            "format": "bestvideo*+bestaudio/best",
+            "outtmpl": output or "%(id)s.%(ext)s",
+            "merge_output_format": "mp4",
+            "overwrites": True,
+        }
+        if max_filesize is not None:
+            options["max_filesize"] = max_filesize
+        with YoutubeDL(options) as ydl:
+            return ydl.extract_info(url, download=download)
+
+    @staticmethod
+    def _public_formats(info: dict) -> list[dict]:
+        formats = []
+        for item in info.get("formats") or []:
+            if item.get("has_drm") or item.get("requested_formats"):
+                continue
+            container = (item.get("ext") or "").lower()
+            if container not in {"mp4", "webm", "mkv", "m4a", "mp3", "opus", "wav"}:
+                continue
+            audio_only = item.get("vcodec") == "none" and item.get("acodec") not in {None, "none"}
+            video_only = item.get("vcodec") not in {None, "none"}
+            if not audio_only and not video_only:
+                continue
+            height = item.get("height")
+            quality = f"{height}p" if isinstance(height, int) else (item.get("format_note") or None)
+            format_id = str(item.get("format_id") or "")
+            if not format_id or not re.fullmatch(r"[A-Za-z0-9_-]+", format_id):
+                continue
+            formats.append({
+                "id": format_id,
+                "container": container,
+                "quality": quality,
+                "size_bytes": item.get("filesize") or item.get("filesize_approx"),
+                "mime_type": ("audio/" if audio_only else "video/") + container,
+            })
+        # Avoid flooding the UI with every bitrate variant while preserving genuine source formats.
+        unique = {}
+        for item in formats:
+            unique[(item["container"], item["quality"], item["mime_type"])] = item
+        return list(unique.values())
+
+    async def _oembed(self, url: str, availability_message: str | None = None) -> dict:
+        try:
+            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+                response = await client.get(
+                    YOUTUBE_OEMBED_ENDPOINT,
+                    params={"url": url, "format": "json"},
+                )
+        except httpx.TimeoutException:
+            return {
+                "accepted": False,
+                "failure_status": 504,
+                "reason": "YouTube metadata lookup timed out.",
+            }
+        except httpx.HTTPError:
+            return {
+                "accepted": False,
+                "failure_status": 502,
+                "reason": "YouTube metadata could not be reached.",
+            }
+
+        if response.status_code == 404:
+            return {
+                "accepted": False,
+                "failure_status": 422,
+                "reason": "YouTube did not return metadata for this video. It may be private, removed, or unavailable for embedding.",
+            }
+        if not response.is_success:
+            return {
+                "accepted": False,
+                "failure_status": 502,
+                "reason": f"YouTube metadata lookup returned HTTP status {response.status_code}.",
+            }
+
+        try:
+            metadata = response.json()
+        except ValueError:
+            return {
+                "accepted": False,
+                "failure_status": 502,
+                "reason": "YouTube returned an invalid metadata response.",
+            }
+
+        title = metadata.get("title")
+        if not isinstance(title, str) or not title.strip():
+            return {
+                "accepted": False,
+                "failure_status": 502,
+                "reason": "YouTube metadata did not include a title.",
+            }
+
+        thumbnail_url = metadata.get("thumbnail_url")
+        return {
+            "accepted": True,
+            "id": get_video_id(url) or "youtube",
+            "title": title,
+            "thumbnail_url": thumbnail_url if isinstance(thumbnail_url, str) else None,
+            "formats": [],
+            "download_available": False,
+            "metadata_only": True,
+            "availability_message": availability_message,
+        }
+
+    @classmethod
+    def download(cls, url: str, output_template: str, max_filesize: int) -> Path:
+        """Download the best publicly available, non-DRM stream without credentials."""
+        info = cls._extract(url, True, output_template, max_filesize)
+        requested = info.get("requested_downloads") or []
+        filepath = info.get("filepath") or info.get("_filename")
+        if not filepath and requested:
+            filepath = requested[0].get("filepath")
+        if not filepath:
+            raise RuntimeError("yt-dlp completed without producing a media file.")
+        path = Path(filepath)
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError("yt-dlp did not produce a media file.")
+        return path

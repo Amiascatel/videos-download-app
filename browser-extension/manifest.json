@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "MediaFlow Direct Media Finder",
+  "version": "0.1.0",
+  "description": "Find direct media files exposed on the current page and open them in MediaFlow.",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "Find direct media",
+    "default_popup": "popup.html"
+  }
+}
