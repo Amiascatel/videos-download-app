@@ -55,3 +55,21 @@ def get_current_user(
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_user", "message": "The user is unavailable."})
     return user
+
+
+def get_optional_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    if credentials is None:
+        return None
+    secret = getattr(settings, "jwt_secret", "change-this-development-secret")
+    try:
+        payload = jwt.decode(credentials.credentials, secret, algorithms=["HS256"])
+        user_id = UUID(payload["sub"])
+    except (JWTError, KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_token", "message": "The access token is invalid."}) from exc
+    user = db.get(User, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_user", "message": "The user is unavailable."})
+    return user

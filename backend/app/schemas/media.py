@@ -34,3 +34,4 @@ class MediaAnalysisResponse(BaseModel):
     download_available: bool
     metadata_only: bool = False
     availability_message: str | None = None
+    availability_code: str | None = None

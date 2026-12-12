@@ -9,6 +9,7 @@ export interface MediaAnalysis {
   download_available: boolean
   metadata_only?: boolean
   availability_message?: string | null
+  availability_code?: string | null
   formats: Array<{
     id: string
     container: string
@@ -26,6 +27,8 @@ export interface DownloadJob {
   requested_quality: string | null
   actual_size_bytes: number | null
   expires_at: string | null
+  error_code?: string | null
+  error_message?: string | null
 }
 
 const api = axios.create({
@@ -62,6 +65,22 @@ export async function register(
     password,
   })
   return response.data
+}
+
+export async function getYoutubeSessionStatus(): Promise<{ connected: boolean }> {
+  const response = await api.get<{ connected: boolean }>('/users/me/youtube-session')
+  return response.data
+}
+
+export async function connectYoutubeSession(cookieFile: File): Promise<{ connected: boolean }> {
+  const form = new FormData()
+  form.append('cookie_export', cookieFile)
+  const response = await api.put<{ connected: boolean }>('/users/me/youtube-session', form)
+  return response.data
+}
+
+export async function removeYoutubeSession(): Promise<void> {
+  await api.delete('/users/me/youtube-session')
 }
 
 export async function analyzeMedia(url: string): Promise<MediaAnalysis> {

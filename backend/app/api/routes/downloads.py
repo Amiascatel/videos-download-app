@@ -2,6 +2,7 @@ import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
+from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -11,6 +12,9 @@ from app.schemas.jobs import DownloadJobCreate, DownloadJobResponse
 from app.services.media_analyzer import analyze_media_url
 from app.services.url_validator import UnsafeUrlError, validate_public_url
 from app.workers.celery_app import celery_app
+from app.integrations.youtube_session import decrypt_session, YouTubeSessionError
+from app.security.auth import get_optional_user
+from app.models.user import User
 
 router = APIRouter(prefix="/downloads", tags=["Downloads"])
 
@@ -27,19 +31,24 @@ def list_download_jobs(db: Session = Depends(get_db)):
             requested_quality=job.requested_quality,
             actual_size_bytes=job.actual_size_bytes,
             expires_at=job.expires_at.isoformat() if job.expires_at else None,
+            error_code=job.error_code,
+            error_message=job.error_message,
         )
         for job in jobs
     ]
 
 
 @router.post("/jobs", response_model=DownloadJobResponse, status_code=status.HTTP_202_ACCEPTED)
-async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(get_db)):
+async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(get_db), user: User | None = Depends(get_optional_user)):
     url = str(payload.url)
     try:
         validate_public_url(url)
-        analysis = await analyze_media_url(url)
+        cookie_export = decrypt_session(user.youtube_session_encrypted) if user and user.youtube_session_encrypted else None
+        analysis = await analyze_media_url(url, cookie_export=cookie_export)
     except UnsafeUrlError as exc:
         raise HTTPException(status_code=422, detail={"code": "unsafe_url", "message": str(exc)}) from exc
+    except YouTubeSessionError as exc:
+        raise HTTPException(status_code=503, detail={"code": "youtube_session_unavailable", "message": str(exc)}) from exc
     if not analysis["accepted"]:
         raise HTTPException(
             status_code=analysis.get("failure_status", 422),
@@ -85,6 +94,7 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         db.flush()
 
     job = ProcessingJob(
+        user_id=user.id if user else None,
         media_metadata_id=media.id,
         job_type="download",
         status="pending",
@@ -99,7 +109,7 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
     try:
         task = celery_app.send_task(
             "app.workers.tasks.process_download_job",
-            args=[str(job.id), url, payload.format, payload.quality],
+            args=[str(job.id), url, payload.format, payload.quality, str(user.id) if user else None],
         )
         job.celery_task_id = task.id
     except Exception as exc:
@@ -119,6 +129,8 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         requested_quality=job.requested_quality,
         actual_size_bytes=job.actual_size_bytes,
         expires_at=job.expires_at.isoformat() if job.expires_at else None,
+        error_code=job.error_code,
+        error_message=job.error_message,
     )
 
 
@@ -135,6 +147,8 @@ def get_download_job(job_id: str, db: Session = Depends(get_db)):
         requested_quality=job.requested_quality,
         actual_size_bytes=job.actual_size_bytes,
         expires_at=job.expires_at.isoformat() if job.expires_at else None,
+        error_code=job.error_code,
+        error_message=job.error_message,
     )
 
 

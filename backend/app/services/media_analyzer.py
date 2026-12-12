@@ -3,10 +3,10 @@ from app.integrations.youtube import YouTubeIntegration
 from app.services.platform_detector import detect_platform
 
 
-async def analyze_media_url(url: str) -> dict:
+async def analyze_media_url(url: str, cookie_export: str | None = None) -> dict:
     platform = detect_platform(url)
     if platform.integration_key == "youtube":
-        result = await YouTubeIntegration().inspect(url)
+        result = await YouTubeIntegration().inspect(url, cookie_export=cookie_export)
         result["platform"] = platform.name
         return result
 

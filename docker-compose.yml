@@ -27,6 +27,7 @@ services:
       DATABASE_URL: postgresql+psycopg://mediaflow:mediaflow@postgres:5432/mediaflow
       CORS_ORIGINS: '["http://localhost"]'
       STORAGE_DIR: /storage
+      YOUTUBE_SESSION_ENCRYPTION_KEY: ${YOUTUBE_SESSION_ENCRYPTION_KEY:-}
     volumes:
       - media_storage:/storage
     depends_on:
@@ -43,6 +44,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://mediaflow:mediaflow@postgres:5432/mediaflow
       STORAGE_DIR: /storage
+      YOUTUBE_SESSION_ENCRYPTION_KEY: ${YOUTUBE_SESSION_ENCRYPTION_KEY:-}
     volumes:
       - media_storage:/storage
     depends_on:

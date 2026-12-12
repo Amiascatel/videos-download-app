@@ -67,8 +67,50 @@ The backend runs `alembic upgrade head` before starting FastAPI. Wait for the
 backend logs to show that Uvicorn has started before registering or analyzing
 media. Existing database volumes are preserved; no volume deletion is required.
 
-URL analysis supports public direct audio/video file URLs and YouTube metadata
-through its official oEmbed endpoint. YouTube previews are metadata-only and do
-not expose downloadable formats. Other platform URLs without an implemented
-official provider API return an explanatory error. The application does not
-bypass login, DRM, or provider download restrictions.
+URL analysis supports public direct audio/video file URLs and YouTube formats
+available to yt-dlp without bypassing access controls. yt-dlp is pinned to a
+current release range and FFmpeg is installed in the backend image. Other
+platform URLs without an implemented approved integration return an explanatory
+error.
+
+### Optional YouTube account session
+
+YouTube's Data API OAuth scopes do not provide a media-stream download API.
+MediaFlow therefore does not offer a misleading Google OAuth connection. An
+account holder can instead upload their own Netscape-format YouTube browser
+cookie export. yt-dlp supports cookie files; the app validates the cookie
+domains, encrypts the export in the database, and writes it to a private,
+temporary file only while analyzing or processing that user's request. It never
+reads cookies from the server's browser, and it does not defeat sign-in checks,
+age restrictions, DRM, or anti-bot controls. If YouTube still denies access,
+MediaFlow reports the reason and suggests uploading an original file the user
+owns.
+
+Before using this feature, configure a unique Fernet key in the **local,
+untracked** `.env` file. Generate one with:
+
+```powershell
+py -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Set the result as `YOUTUBE_SESSION_ENCRYPTION_KEY`. Keep it backed up in a
+secrets manager: changing or losing it makes saved sessions unreadable. Users
+connect or remove their own session under **Account**. Never send cookie exports
+to anyone else or commit them to source control.
+
+To export your own browser session, follow yt-dlp's documented
+[cookie export instructions](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)
+on your own computer, then upload the resulting Netscape `.txt` file. Do not
+upload cookies from someone else's account.
+
+### Backend tests
+
+```powershell
+docker compose run --rm --no-deps -e PYTHONPATH=/app -v "${PWD}/backend/tests:/tmp/mediaflow-tests:ro" backend pytest -q -p no:cacheprovider /tmp/mediaflow-tests
+```
+
+You can also verify installed tools with
+`docker compose exec backend python -c "import yt_dlp; print(yt_dlp.version.__version__)"`
+and `docker compose exec backend ffmpeg -version`. The tests mock YouTube
+responses; a real YouTube extraction test requires an authorized URL and an
+account session when YouTube requests one.

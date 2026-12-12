@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 2_147_483_648
     max_processing_seconds: int = 21_600
     jwt_secret: str = "change-this-development-secret"
+    youtube_session_encryption_key: str | None = Field(default=None, validation_alias="YOUTUBE_SESSION_ENCRYPTION_KEY")
 
 
 @lru_cache

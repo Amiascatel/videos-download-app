@@ -17,11 +17,14 @@ import {
 } from 'lucide-react'
 import {
   analyzeMedia,
+  connectYoutubeSession,
   createDownloadJob,
+  getYoutubeSessionStatus,
   getDownloadJob,
   getDownloadHistory,
   login,
   register,
+  removeYoutubeSession,
   uploadMediaFile,
   type DownloadJob,
   type MediaAnalysis,
@@ -108,6 +111,14 @@ function App() {
   const [authPassword, setAuthPassword] = useState('')
   const [authName, setAuthName] = useState('')
   const [authenticated, setAuthenticated] = useState(Boolean(localStorage.getItem('mediaflow_token')))
+  const [youtubeSessionConnected, setYoutubeSessionConnected] = useState(false)
+  const [youtubeCookieFile, setYoutubeCookieFile] = useState<File | null>(null)
+  const [youtubeSessionBusy, setYoutubeSessionBusy] = useState(false)
+
+  useEffect(() => {
+    if (!authenticated) return
+    getYoutubeSessionStatus().then((result) => setYoutubeSessionConnected(result.connected)).catch(() => setYoutubeSessionConnected(false))
+  }, [authenticated])
 
   useEffect(() => {
     const sharedUrl = new URLSearchParams(window.location.hash.slice(1)).get('mediaUrl')
@@ -216,6 +227,38 @@ function App() {
       setAuthOpen(false)
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, 'The authentication API is unavailable.'))
+    }
+  }
+
+  async function handleYoutubeSession(event: FormEvent) {
+    event.preventDefault()
+    if (!youtubeCookieFile) {
+      setError('Choose your own YouTube browser session export first.')
+      return
+    }
+    setYoutubeSessionBusy(true)
+    setError('')
+    try {
+      await connectYoutubeSession(youtubeCookieFile)
+      setYoutubeSessionConnected(true)
+      setYoutubeCookieFile(null)
+    } catch (requestError) {
+      setError(getApiErrorMessage(requestError, 'The YouTube session could not be saved.'))
+    } finally {
+      setYoutubeSessionBusy(false)
+    }
+  }
+
+  async function handleRemoveYoutubeSession() {
+    setYoutubeSessionBusy(true)
+    setError('')
+    try {
+      await removeYoutubeSession()
+      setYoutubeSessionConnected(false)
+    } catch (requestError) {
+      setError(getApiErrorMessage(requestError, 'The YouTube session could not be removed.'))
+    } finally {
+      setYoutubeSessionBusy(false)
     }
   }
 
@@ -351,12 +394,15 @@ function App() {
                     <p className="mt-2 text-sm text-slate-400">
                       {analysis.download_available
                         ? `Source format: ${analysis.formats.map((item) => item.container.toUpperCase()).join(', ')}`
-                        : analysis.availability_message
+                    : analysis.availability_message
                           ? analysis.availability_message
                         : analysis.metadata_only
                           ? 'Metadata preview only — no downloadable formats are available for this link.'
                           : 'No downloadable formats are available for this link.'}
                     </p>
+                    {analysis.availability_code === 'sign_in_required' && !youtubeSessionConnected && (
+                      <button type="button" onClick={() => { setAuthMode('login'); setAuthOpen(true) }} className="mt-2 text-xs font-bold text-cyan underline">Connect your own YouTube session in Account</button>
+                    )}
                   </div>
                 </div>
                 {analysis.download_available && <div className="mt-4 flex flex-col gap-2 sm:flex-row">
@@ -404,6 +450,7 @@ function App() {
                     Download converted file
                   </a>
                 )}
+                {job.status === 'failed' && job.error_message && <p className="mt-3 text-sm text-red-200">{job.error_message}</p>}
               </div>
             )}
 
@@ -513,11 +560,25 @@ function App() {
 
       {authOpen && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 px-5 backdrop-blur-sm">
-          <form onSubmit={handleAuth} className="w-full max-w-md rounded-3xl border border-white/10 bg-panel p-6 shadow-2xl">
+          <div className="w-full max-w-md rounded-3xl border border-white/10 bg-panel p-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-xl font-black">{authMode === 'login' ? 'Sign in' : 'Create account'}</h2>
+              <h2 className="text-xl font-black">{authenticated ? 'Account' : authMode === 'login' ? 'Sign in' : 'Create account'}</h2>
               <button type="button" onClick={() => setAuthOpen(false)} className="grid h-9 w-9 place-items-center rounded-xl border border-white/10"><X size={16} /></button>
             </div>
+            {authenticated ? (
+              <>
+                <p className="mt-4 text-sm text-slate-300">YouTube session: {youtubeSessionConnected ? 'connected' : 'not connected'}</p>
+                <p className="mt-3 text-xs leading-5 text-slate-400">Optional: upload a Netscape-format cookie export from your own browser session. MediaFlow encrypts it at rest and uses it only for your YouTube requests. It does not grant access to videos your account cannot view and does not bypass provider restrictions.</p>
+                <form onSubmit={handleYoutubeSession}>
+                  <label className="mt-4 block text-xs font-bold text-slate-400" htmlFor="youtube-cookie-file">Your cookie export</label>
+                  <input id="youtube-cookie-file" type="file" accept=".txt,text/plain" onChange={(event) => setYoutubeCookieFile(event.target.files?.[0] ?? null)} className="mt-2 block w-full text-xs text-slate-300" />
+                  <button type="submit" disabled={!youtubeCookieFile || youtubeSessionBusy} className="mt-4 h-11 w-full rounded-xl bg-lime text-sm font-black text-ink disabled:opacity-50">{youtubeSessionBusy ? 'Saving…' : 'Connect YouTube session'}</button>
+                </form>
+                {youtubeSessionConnected && <button type="button" disabled={youtubeSessionBusy} onClick={handleRemoveYoutubeSession} className="mt-3 w-full text-xs text-red-200 underline">Remove saved session</button>}
+                <button type="button" onClick={() => { localStorage.removeItem('mediaflow_token'); setAuthenticated(false); setYoutubeSessionConnected(false); setAuthOpen(false) }} className="mt-4 w-full text-xs text-slate-400 underline">Sign out of MediaFlow</button>
+                {error && <div className="mt-4 rounded-xl border border-red-400/20 bg-red-400/10 px-3 py-2 text-sm text-red-200">{error}</div>}
+              </>
+            ) : <form onSubmit={handleAuth}>
             {authMode === 'register' && (
               <>
                 <label className="mt-5 block text-xs font-bold text-slate-400" htmlFor="auth-name">Display name</label>
@@ -533,7 +594,8 @@ function App() {
             <button type="button" onClick={() => setAuthMode((mode) => mode === 'login' ? 'register' : 'login')} className="mt-4 w-full text-center text-xs text-slate-400">
               {authMode === 'login' ? 'Need an account? Register' : 'Already registered? Sign in'}
             </button>
-          </form>
+            </form>}
+          </div>
         </div>
       )}
 

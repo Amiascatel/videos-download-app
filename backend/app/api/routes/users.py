@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -11,6 +11,7 @@ from app.schemas.users import (
     UserResponse,
 )
 from app.security.auth import create_access_token, get_current_user, hash_password, verify_password
+from app.integrations.youtube_session import YouTubeSessionError, encrypt_session, validate_cookie_export
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -64,3 +65,33 @@ def update_preferences(payload: PreferencesUpdate, user: User = Depends(get_curr
         "default_format": preferences.default_format,
         "default_quality": preferences.default_quality,
     }
+
+
+@users_router.get("/me/youtube-session")
+def get_youtube_session_status(user: User = Depends(get_current_user)):
+    return {"connected": user.youtube_session_encrypted is not None}
+
+
+@users_router.put("/me/youtube-session")
+async def put_youtube_session(
+    cookie_export: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        contents = await cookie_export.read(256 * 1024 + 1)
+        text = validate_cookie_export(contents)
+        user.youtube_session_encrypted = encrypt_session(text)
+        db.commit()
+    except YouTubeSessionError as exc:
+        status_code = 503 if "YOUTUBE_SESSION_ENCRYPTION_KEY" in str(exc) else 422
+        raise HTTPException(status_code=status_code, detail={"code": "youtube_session_unavailable" if status_code == 503 else "invalid_youtube_session", "message": str(exc)}) from exc
+    finally:
+        await cookie_export.close()
+    return {"connected": True}
+
+
+@users_router.delete("/me/youtube-session", status_code=status.HTTP_204_NO_CONTENT)
+def delete_youtube_session(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user.youtube_session_encrypted = None
+    db.commit()

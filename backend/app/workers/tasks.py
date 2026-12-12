@@ -1,6 +1,8 @@
 import hashlib
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 from celery import shared_task
@@ -9,7 +11,9 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models.media import MediaMetadata
 from app.models.processing import FileRecord, ProcessingHistory, ProcessingJob
-from app.integrations.youtube import YouTubeIntegration
+from app.integrations.youtube import YouTubeIntegration, YouTubeAccessError, classify_youtube_error
+from app.integrations.youtube_session import decrypt_session
+from app.models.user import User
 from app.services.storage_service import StorageService
 from app.services.platform_detector import detect_platform
 from app.services.url_validator import UnsafeUrlError, validate_public_url
@@ -95,7 +99,7 @@ def process_uploaded_media_job(self, job_id: str, source_path: str, output_forma
 
 
 @shared_task(bind=True, max_retries=3)
-def process_download_job(self, job_id: str, source_url: str, output_format: str, quality: str) -> dict:
+def process_download_job(self, job_id: str, source_url: str, output_format: str, quality: str, user_id: str | None = None) -> dict:
     db = SessionLocal()
     source_path: Path | None = None
     output_path: Path | None = None
@@ -115,13 +119,23 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
         output_path = storage.base_dir / f"{job_id}.{output_format}"
         if detect_platform(source_url).integration_key == "youtube":
             try:
+                owner = db.get(User, UUID(user_id)) if user_id else None
+                cookie_export = decrypt_session(owner.youtube_session_encrypted) if owner and owner.youtube_session_encrypted else None
                 source_path = YouTubeIntegration.download(
                     source_url,
                     str(storage.base_dir / f"{job_id}-source.%(ext)s"),
                     settings.max_upload_bytes,
+                    cookie_export=cookie_export,
                 )
             except Exception as exc:
-                raise MediaProcessingError(f"The public media download failed: {exc}") from exc
+                error_code, error_message = classify_youtube_error(exc)
+                logging.getLogger(__name__).warning(
+                    "yt-dlp download failed job_id=%s code=%s exception=%s",
+                    job_id,
+                    error_code,
+                    type(exc).__name__,
+                )
+                raise YouTubeAccessError(error_code, error_message) from exc
             if source_path.stat().st_size > settings.max_upload_bytes:
                 raise MediaProcessingError("The source exceeds the allowed file size.")
             job.progress = 40
@@ -200,6 +214,8 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
         if self.request.retries < self.max_retries:
             raise self.retry(exc=exc, countdown=2 ** self.request.retries)
         return _fail_download_job(db, job_id, str(exc))
+    except YouTubeAccessError as exc:
+        return _fail_download_job(db, job_id, str(exc), exc.code)
     except (UnsafeUrlError, MediaProcessingError, OSError) as exc:
         return _fail_download_job(db, job_id, str(exc))
     finally:
@@ -214,12 +230,12 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
         db.close()
 
 
-def _fail_download_job(db, job_id: str, message: str) -> dict:
+def _fail_download_job(db, job_id: str, message: str, error_code: str = "processing_failed") -> dict:
     job = db.get(ProcessingJob, job_id)
     if job is not None:
         previous_status = job.status
         job.status = "failed"
-        job.error_code = "processing_failed"
+        job.error_code = error_code
         job.error_message = message
         job.completed_at = datetime.now(timezone.utc)
         db.add(ProcessingHistory(

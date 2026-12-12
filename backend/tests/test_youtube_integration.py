@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 
-from app.integrations.youtube import YouTubeIntegration
+from app.integrations.youtube import YouTubeIntegration, classify_youtube_error
 
 
 def test_youtube_oembed_returns_metadata_without_download_formats(monkeypatch):
@@ -80,4 +80,83 @@ def test_youtube_extraction_falls_back_to_metadata(monkeypatch):
     assert result["accepted"] is True
     assert result["metadata_only"] is True
     assert result["formats"] == []
-    assert "requires sign-in verification" in result["availability_message"]
+    assert "authorized account session" in result["availability_message"]
+
+
+def test_youtube_error_categories_are_clear_and_safe():
+    cases = {
+        "Sign in to confirm you're not a bot": "sign_in_required",
+        "This video is private": "private_video",
+        "This video is not available in your country": "geo_restricted",
+        "HTTP Error 429: Too Many Requests": "rate_limited",
+        "Video unavailable": "video_unavailable",
+        "No supported JavaScript runtime": "challenge_unavailable",
+    }
+    for message, expected_code in cases.items():
+        code, user_message = classify_youtube_error(RuntimeError(message))
+        assert code == expected_code
+        assert user_message
+        assert "http" not in user_message.lower()
+
+
+def test_youtube_extractor_does_not_load_remote_challenge_code(monkeypatch):
+    captured = {}
+
+    class StubYoutubeDL:
+        def __init__(self, options):
+            captured.update(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def extract_info(self, _url, download=False):
+            return {"formats": []}
+
+    monkeypatch.setattr("app.integrations.youtube.YoutubeDL", StubYoutubeDL)
+    YouTubeIntegration._extract("https://www.youtube.com/watch?v=sample", False)
+    assert captured["remote_components"] == []
+    assert captured["js_runtimes"] == {}
+    assert captured["cookiefile"] is None
+
+
+def test_user_cookie_export_is_passed_only_via_temporary_file(monkeypatch):
+    cookie_text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t9999999999\tSID\ta-session-value\n"
+    seen = {}
+
+    def extract(_url, _download, _output=None, _size=None, cookiefile=None):
+        from pathlib import Path
+        path = Path(cookiefile)
+        seen["path"] = path
+        seen["contents"] = path.read_text(encoding="utf-8")
+        return {"id": "user-owned", "title": "Authorized video", "formats": []}
+
+    monkeypatch.setattr(YouTubeIntegration, "_extract", staticmethod(extract))
+    result = asyncio.run(YouTubeIntegration().inspect("https://www.youtube.com/watch?v=sample", cookie_text))
+    assert result["accepted"]
+    assert seen["contents"] == cookie_text
+    assert not seen["path"].exists()
+
+
+def test_invalid_cookie_domains_are_rejected():
+    import pytest
+    from app.integrations.youtube_session import YouTubeSessionError, validate_cookie_export
+
+    cookie_text = "# Netscape HTTP Cookie File\n.example.org\tTRUE\t/\tTRUE\t9999999999\tSID\tsecret\n"
+    with pytest.raises(YouTubeSessionError):
+        validate_cookie_export(cookie_text.encode())
+
+
+def test_cookie_session_encryption_uses_authenticated_ciphertext(monkeypatch):
+    from types import SimpleNamespace
+    from cryptography.fernet import Fernet
+    from app.integrations import youtube_session
+
+    key = Fernet.generate_key().decode()
+    monkeypatch.setattr(youtube_session, "get_settings", lambda: SimpleNamespace(youtube_session_encryption_key=key))
+    cookie_text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t9999999999\tSID\tsecret\n"
+    encrypted = youtube_session.encrypt_session(cookie_text)
+    assert cookie_text not in encrypted
+    assert youtube_session.decrypt_session(encrypted) == cookie_text

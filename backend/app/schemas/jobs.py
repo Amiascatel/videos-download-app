@@ -17,3 +17,5 @@ class DownloadJobResponse(BaseModel):
     requested_quality: str | None
     actual_size_bytes: int | None
     expires_at: str | None
+    error_code: str | None = None
+    error_message: str | None = None

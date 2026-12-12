@@ -1,16 +1,68 @@
 import asyncio
 import logging
 import re
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from yt_dlp import YoutubeDL
 
+from app.integrations.youtube_session import validate_cookie_export
+
 logger = logging.getLogger(__name__)
 
 
 YOUTUBE_OEMBED_ENDPOINT = "https://www.youtube.com/oembed"
+
+
+class YouTubeAccessError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class _YtDlpLogger:
+    def debug(self, _message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        code, _ = classify_youtube_error(message)
+        logger.info("yt-dlp diagnostic platform=youtube level=warning code=%s", code)
+
+    def error(self, message: str) -> None:
+        code, _ = classify_youtube_error(message)
+        logger.warning("yt-dlp diagnostic platform=youtube level=error code=%s", code)
+
+
+def classify_youtube_error(error: BaseException) -> tuple[str, str]:
+    text = str(error).lower()
+    cases = (
+        (("sign in to confirm", "not a bot", "confirm your age", "age-restricted"), "sign_in_required", "YouTube requires an authorized account session for this video. Connect your own YouTube session if you can view it, or use an original file you own.",),
+        (("private video", "video is private"), "private_video", "This video is private. Connect an account that is authorized to view it, or upload an original file you own.",),
+        (("not available in your country", "geo-restricted", "geographic restriction", "blocked in your country"), "geo_restricted", "This video is unavailable in this region. Use an authorized source available in your region.",),
+        (("too many requests", "http error 429", "status code 429", "rate limit"), "rate_limited", "YouTube temporarily rate-limited this request. Wait before retrying.",),
+        (("video unavailable", "has been removed", "does not exist", "unavailable video"), "video_unavailable", "This video is unavailable or has been removed.",),
+        (("challenge solver", "javascript challenge", "js challenge", "nsig extraction failed", "signature extraction failed", "no supported javascript runtime"), "challenge_unavailable", "YouTube requires a JavaScript challenge component that MediaFlow does not run. Upload an original file you own or use a provider-approved download.",),
+    )
+    for markers, code, message in cases:
+        if any(marker in text for marker in markers):
+            return code, message
+    return "extraction_failed", "YouTube did not provide formats for this video. You can upload an original file you own or try an authorized direct media source."
+
+
+@contextmanager
+def _session_cookiefile(cookie_export: str | None):
+    if cookie_export is None:
+        yield None
+        return
+    validated = validate_cookie_export(cookie_export.encode("utf-8"))
+    with tempfile.TemporaryDirectory(prefix="mediaflow-youtube-") as directory:
+        cookiefile = Path(directory) / "cookies.txt"
+        cookiefile.write_text(validated, encoding="utf-8")
+        cookiefile.chmod(0o600)
+        yield str(cookiefile)
 
 
 def get_video_id(url: str) -> str | None:
@@ -29,10 +81,11 @@ def get_video_id(url: str) -> str | None:
 
 
 class YouTubeIntegration:
-    async def inspect(self, url: str) -> dict:
+    async def inspect(self, url: str, cookie_export: str | None = None) -> dict:
         # oEmbed remains useful when yt-dlp cannot retrieve playable formats.
         try:
-            extracted = await asyncio.to_thread(self._extract, url, False, None, None)
+            with _session_cookiefile(cookie_export) as cookiefile:
+                extracted = await asyncio.to_thread(self._extract, url, False, None, None, cookiefile)
             formats = self._public_formats(extracted)
             return {
                 "accepted": True,
@@ -43,21 +96,14 @@ class YouTubeIntegration:
                 "download_available": bool(formats),
                 "metadata_only": not bool(formats),
                 "availability_message": (
-                    None if formats else "YouTube did not provide public downloadable formats for this video."
+                    None if formats else "YouTube did not provide downloadable formats for this video."
                 ),
+                "availability_code": None if formats else "formats_unavailable",
             }
         except Exception as exc:
-            logger.warning("yt-dlp metadata extraction failed for YouTube URL: %s", exc)
-            message = str(exc).lower()
-            if "sign in to confirm" in message or "not a bot" in message:
-                availability_message = (
-                    "YouTube requires sign-in verification for this video. MediaFlow cannot retrieve its formats without bypassing that restriction."
-                )
-            else:
-                availability_message = (
-                    "YouTube's public formats could not be retrieved. This link is available as a metadata preview only."
-                )
-            return await self._oembed(url, availability_message)
+            error_code, availability_message = classify_youtube_error(exc)
+            logger.warning("yt-dlp inspect failed platform=youtube code=%s exception=%s", error_code, type(exc).__name__)
+            return await self._oembed(url, availability_message, error_code)
 
     @staticmethod
     def _extract(
@@ -65,9 +111,11 @@ class YouTubeIntegration:
         download: bool,
         output: str | None = None,
         max_filesize: int | None = None,
+        cookiefile: str | None = None,
     ) -> dict:
         options = {
             "quiet": True,
+            "logger": _YtDlpLogger(),
             "no_warnings": True,
             "noplaylist": True,
             "ignoreerrors": False,
@@ -75,11 +123,13 @@ class YouTubeIntegration:
             "retries": 2,
             "fragment_retries": 2,
             "nocheckcertificate": False,
-            "cookiefile": None,
+            "cookiefile": cookiefile,
             "cookiesfrombrowser": None,
             "allow_unplayable_formats": False,
+            # Do not run third-party YouTube challenge solvers or fetch remote solver code.
+            "remote_components": [],
+            "js_runtimes": {},
             "extractor_args": {},
-            "remote_components": ["ejs:github"],
             "format": "bestvideo*+bestaudio/best",
             "outtmpl": output or "%(id)s.%(ext)s",
             "merge_output_format": "mp4",
@@ -121,7 +171,7 @@ class YouTubeIntegration:
             unique[(item["container"], item["quality"], item["mime_type"])] = item
         return list(unique.values())
 
-    async def _oembed(self, url: str, availability_message: str | None = None) -> dict:
+    async def _oembed(self, url: str, availability_message: str | None = None, availability_code: str | None = None) -> dict:
         try:
             async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
                 response = await client.get(
@@ -181,12 +231,14 @@ class YouTubeIntegration:
             "download_available": False,
             "metadata_only": True,
             "availability_message": availability_message,
+            "availability_code": availability_code,
         }
 
     @classmethod
-    def download(cls, url: str, output_template: str, max_filesize: int) -> Path:
-        """Download the best publicly available, non-DRM stream without credentials."""
-        info = cls._extract(url, True, output_template, max_filesize)
+    def download(cls, url: str, output_template: str, max_filesize: int, cookie_export: str | None = None) -> Path:
+        """Download a non-DRM stream using public access or the requesting user's own session."""
+        with _session_cookiefile(cookie_export) as cookiefile:
+            info = cls._extract(url, True, output_template, max_filesize, cookiefile)
         requested = info.get("requested_downloads") or []
         filepath = info.get("filepath") or info.get("_filename")
         if not filepath and requested:
