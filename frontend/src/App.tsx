@@ -209,8 +209,10 @@ function App() {
   useEffect(() => {
     const sharedUrl = new URLSearchParams(window.location.hash.slice(1)).get('mediaUrl')
     if (!sharedUrl) return
+    const shouldAnalyze = new URLSearchParams(window.location.hash.slice(1)).get('analyze') === '1'
     setUrl(sharedUrl)
     window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`)
+    if (shouldAnalyze) void runAnalysis(sharedUrl)
   }, [])
 
   useEffect(() => {
@@ -232,13 +234,12 @@ function App() {
     return () => window.clearInterval(timer)
   }, [job])
 
-  async function handleAnalyze(event: FormEvent) {
-    event.preventDefault()
+  async function runAnalysis(targetUrl: string) {
     setError('')
     setAnalysis(null)
     setLoading(true)
     try {
-      const result = await analyzeMedia(url)
+      const result = await analyzeMedia(targetUrl)
       setAnalysis(result)
       const videoFormats = result.formats.filter((item) => item.has_video)
       const preferredVideo = videoFormats.find((item) => item.container === 'mp4' && item.video_codec?.startsWith('avc1'))
@@ -258,6 +259,11 @@ function App() {
     } finally {
       setLoading(false)
     }
+  }
+
+  async function handleAnalyze(event: FormEvent) {
+    event.preventDefault()
+    await runAnalysis(url)
   }
 
   async function handleCreateJob() {

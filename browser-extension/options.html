@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>MediaFlow Companion Settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <div class="brand"><span>M</span><div><h1>MediaFlow Companion</h1><p>Connect the extension to your MediaFlow app.</p></div></div>
+      <form id="settings-form">
+        <label for="app-url">MediaFlow address</label>
+        <input id="app-url" type="url" placeholder="https://mediaflow.example.com" autocomplete="url" required />
+        <p class="help">Use HTTPS for a deployed app. HTTP is accepted only for localhost development.</p>
+        <button type="submit">Save and check connection</button>
+      </form>
+      <p id="status" role="status"></p>
+      <p class="privacy">This stores only the app address. The extension never requests your MediaFlow password or platform cookies. Site access is requested only for this address so it can check <code>/api/v1/health</code>.</p>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

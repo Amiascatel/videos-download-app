@@ -1,91 +1,39 @@
-* {
-  box-sizing: border-box;
-}
-
-body {
-  width: 360px;
-  margin: 0;
-  background: #08111f;
-  color: #f8fafc;
-  font: 14px/1.5 system-ui, sans-serif;
-}
-
-main {
-  padding: 18px;
-}
-
-h1 {
-  margin: 0;
-  font-size: 17px;
-}
-
-header p,
-#status,
-.notice {
-  color: #94a3b8;
-  font-size: 12px;
-}
-
-header p {
-  margin: 4px 0 14px;
-}
-
-#scan,
-.open {
-  border: 0;
-  border-radius: 9px;
-  background: #a3e635;
-  color: #08111f;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 700;
-}
-
-#scan {
-  width: 100%;
-  padding: 11px;
-}
-
-#scan:disabled {
-  cursor: wait;
-  opacity: 0.65;
-}
-
-#status {
-  margin: 12px 0;
-}
-
-#results {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.result {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid #263449;
-  border-radius: 10px;
-  padding: 10px;
-}
-
-.label {
-  overflow: hidden;
-  color: #e2e8f0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.open {
-  padding: 7px 9px;
-  font-size: 12px;
-}
-
-.notice {
-  margin: 14px 0 0;
-  line-height: 1.45;
+* { box-sizing: border-box; }
+:root { color-scheme: light dark; font: 14px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
+body { width: 368px; min-height: 370px; margin: 0; background: #0c1422; color: #f8fafc; }
+main { padding: 18px; }
+button { border: 0; border-radius: 9px; cursor: pointer; font: inherit; font-weight: 700; transition: transform .15s ease, opacity .15s ease; }
+button:hover { transform: translateY(-1px); }
+button:focus-visible { outline: 2px solid #bef264; outline-offset: 2px; }
+.topbar { display: flex; align-items: center; gap: 11px; padding-bottom: 14px; border-bottom: 1px solid #263449; }
+.brand-mark { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; background: #b9ed53; color: #101827; font-size: 20px; font-weight: 900; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 16px; letter-spacing: -.02em; }
+.topbar p { color: #94a3b8; font-size: 11px; }
+.icon-button { margin-left: auto; padding: 7px 9px; background: #1d293a; color: #dbe4ef; }
+.connection { display: flex; align-items: center; gap: 8px; padding: 12px 0 2px; color: #b8ed62; font-size: 11px; }
+.connection.offline { color: #fbbf24; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+.empty { padding: 24px 6px 10px; text-align: center; }
+.play-mark { display: grid; width: 56px; height: 56px; margin: 0 auto 15px; place-items: center; border: 1px solid #30415b; border-radius: 18px; background: #172336; color: #c4ef69; font-size: 20px; }
+h2 { font-size: 17px; letter-spacing: -.025em; }
+.empty p { margin: 6px 0 18px; color: #9ba9bb; font-size: 12px; }
+.primary, .secondary { min-height: 40px; padding: 9px 13px; }
+.primary { background: #b9ed53; color: #101827; }
+.secondary { border: 1px solid #33445d; background: #172336; color: #e7edf5; }
+#scan { width: 100%; }
+.detected { padding-top: 17px; }
+.eyebrow { margin-bottom: 8px; color: #b9ed53; font-size: 11px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
+#thumbnail { display: block; width: 100%; max-height: 164px; margin-bottom: 12px; border-radius: 10px; background: #172336; object-fit: cover; }
+#title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.page-url { overflow: hidden; margin-top: 5px; color: #96a5b9; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.actions { display: grid; gap: 8px; margin-top: 16px; }
+.privacy-note { margin-top: 11px; color: #94a3b8; font-size: 10px; line-height: 1.4; }
+.status { min-height: 18px; margin-top: 12px; color: #94a3b8; font-size: 11px; }
+@media (prefers-color-scheme: light) {
+  body { background: #f6f8fb; color: #142033; }
+  .topbar { border-color: #dce3ec; }
+  .topbar p, .empty p, .page-url, .privacy-note, .status { color: #64748b; }
+  .icon-button, .secondary { border-color: #d6dfeb; background: #fff; color: #24344a; }
+  .play-mark { border-color: #d6dfeb; background: #eaf0f7; }
 }

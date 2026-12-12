@@ -3,19 +3,36 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MediaFlow Direct Media Finder</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>MediaFlow Companion</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <main>
-      <header>
-        <h1>Direct media finder</h1>
-        <p>Find media file links exposed on this page.</p>
+      <header class="topbar">
+        <div class="brand-mark" aria-hidden="true">M</div>
+        <div><h1>MediaFlow</h1><p>Browser companion</p></div>
+        <button id="settings" class="icon-button" type="button" aria-label="Extension settings" title="Settings">⚙</button>
       </header>
-      <button id="scan" type="button">Scan this page</button>
-      <p id="status" role="status">Scan runs only when you click the button.</p>
-      <ul id="results"></ul>
-      <p class="notice">Only direct, accessible file URLs are listed. Protected streams are not inspected or extracted.</p>
+      <div id="connection" class="connection" role="status"><span class="dot"></span><span>Checking backend…</span></div>
+      <section id="empty" class="empty">
+        <div class="play-mark" aria-hidden="true">▶</div>
+        <h2>Find media as you browse</h2>
+        <p>Open a supported page, then scan it when you choose.</p>
+        <button id="scan" class="primary" type="button">Scan this page</button>
+      </section>
+      <section id="detected" class="detected" hidden>
+        <div id="site" class="eyebrow"></div>
+        <img id="thumbnail" alt="" hidden />
+        <h2 id="title"></h2>
+        <p id="page-url" class="page-url"></p>
+        <div class="actions">
+          <button id="open-app" class="secondary" type="button">Open in MediaFlow</button>
+          <button id="send-url" class="primary" type="button">Send URL &amp; analyze</button>
+        </div>
+        <p class="privacy-note">Nothing is downloaded automatically. MediaFlow checks formats on its backend.</p>
+      </section>
+      <p id="status" class="status" role="status">Scan runs only when you click the button.</p>
       <script src="popup.js"></script>
     </main>
   </body>

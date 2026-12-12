@@ -1,11 +1,21 @@
 {
   "manifest_version": 3,
-  "name": "MediaFlow Direct Media Finder",
-  "version": "0.1.0",
-  "description": "Find direct media files exposed on the current page and open them in MediaFlow.",
-  "permissions": ["activeTab", "scripting"],
+  "name": "MediaFlow Companion",
+  "version": "1.0.0",
+  "description": "Send supported media pages to your MediaFlow app.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "action": {
-    "default_title": "Find direct media",
-    "default_popup": "popup.html"
-  }
+    "default_title": "MediaFlow Companion",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" }
+  },
+  "options_page": "options.html"
 }

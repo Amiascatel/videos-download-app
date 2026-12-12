@@ -27,16 +27,11 @@ a Celery worker runs FFmpeg. Completed output is available for 24 hours.
 
 ### Optional browser companion
 
-The Chrome extension in `browser-extension/` scans a page only after you click
-**Scan this page**. It finds direct URLs in visible media elements and ordinary
-file links; it does not inspect network traffic, cookies, DRM, or protected
-streams.
-
-1. Start the app with `docker compose up --build -d`.
-2. Open `chrome://extensions` and enable **Developer mode**.
-3. Choose **Load unpacked** and select the `browser-extension` folder.
-4. On a page with a direct media file link, open the extension and click **Scan this page**.
-5. Choose **Open in MediaFlow**, then click **Analyze media** in the app.
+The Chrome/Edge Manifest V3 extension in `browser-extension/` detects public
+page metadata on supported YouTube, Facebook, TikTok, and Instagram pages after
+you click **Scan this page**. It can open the existing app with the URL
+prefilled or send it for immediate analysis. Setup, supported flows, and
+permission details are in [browser-extension/README.md](browser-extension/README.md).
 
 ## Backend
 

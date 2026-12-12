@@ -1,0 +1,18 @@
+* { box-sizing: border-box; }
+:root { color-scheme: light dark; font: 15px/1.55 Inter, system-ui, sans-serif; }
+body { margin: 0; background: #0c1422; color: #f8fafc; }
+main { width: min(100% - 36px, 620px); margin: 56px auto; padding: 30px; border: 1px solid #27364b; border-radius: 18px; background: #121d2e; }
+.brand { display: flex; align-items: center; gap: 14px; margin-bottom: 30px; }
+.brand span { display: grid; width: 46px; height: 46px; place-items: center; border-radius: 14px; background: #b9ed53; color: #101827; font-size: 23px; font-weight: 900; }
+h1, p { margin: 0; }
+h1 { font-size: 21px; }
+.brand p, .help, .privacy { color: #9ba9bb; }
+label { display: block; margin-bottom: 7px; font-weight: 700; }
+input { width: 100%; padding: 12px; border: 1px solid #3a4a61; border-radius: 9px; background: #0b1421; color: inherit; font: inherit; }
+input:focus-visible, button:focus-visible { outline: 2px solid #b9ed53; outline-offset: 2px; }
+.help { margin-top: 7px; font-size: 12px; }
+button { margin-top: 18px; padding: 11px 16px; border: 0; border-radius: 9px; background: #b9ed53; color: #101827; cursor: pointer; font: inherit; font-weight: 800; }
+#status { min-height: 25px; margin-top: 16px; color: #b9ed53; }
+.privacy { margin-top: 20px; padding-top: 17px; border-top: 1px solid #27364b; font-size: 12px; }
+code { color: #d3f48c; }
+@media (prefers-color-scheme: light) { body { background: #f3f6fa; color: #142033; } main { border-color: #dce3ec; background: #fff; } .brand p, .help, .privacy { color: #64748b; } input { border-color: #cbd5e1; background: white; } #status { color: #426c00; } .privacy { border-color: #dce3ec; } }
