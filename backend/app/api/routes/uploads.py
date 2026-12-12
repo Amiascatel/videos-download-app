@@ -79,7 +79,7 @@ async def upload_media_job(
         try:
             task = celery_app.send_task(
                 "app.workers.tasks.process_uploaded_media_job",
-                args=[str(job.id), str(source_path), output_format, quality],
+                args=[str(job.id), str(source_path), output_format, quality, Path(filename).stem],
             )
         except Exception as exc:
             job.status = "failed"

@@ -180,6 +180,7 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
                 str(user.id) if user else None,
                 task_source_format_id,
                 task_audio_format_id,
+                analysis.get("title"),
             ],
         )
         job.celery_task_id = task.id
@@ -253,6 +254,6 @@ def deliver_download(job_id: str, db: Session = Depends(get_db)):
 
     return FileResponse(
         file_record.object_key,
-        filename=f"media.{job.requested_format or 'bin'}",
+        filename=file_record.download_filename or f"media.{job.requested_format or 'bin'}",
         media_type=file_record.mime_type,
     )

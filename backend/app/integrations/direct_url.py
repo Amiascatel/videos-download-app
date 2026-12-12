@@ -1,6 +1,6 @@
 import re
 from pathlib import PurePosixPath
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -29,7 +29,7 @@ class DirectUrlIntegration:
         if container == "x-matroska":
             container = "matroska"
 
-        title = PurePosixPath(urlparse(url).path).name or "Direct media"
+        title = unquote(PurePosixPath(urlparse(url).path).name) or "Direct media"
         return {
             "accepted": True,
             "title": title,

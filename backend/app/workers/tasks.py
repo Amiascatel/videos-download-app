@@ -19,11 +19,12 @@ from app.services.storage_service import StorageService
 from app.services.platform_detector import detect_platform
 from app.services.url_validator import UnsafeUrlError, validate_public_url
 from app.services.video_converter import MediaProcessingError, VideoConverter
+from app.services.media_filename import safe_download_filename, safe_storage_filename
 
 settings = get_settings()
 
 
-def _process_local_media(job_id: str, source_path: Path, output_format: str, quality: str) -> dict:
+def _process_local_media(job_id: str, source_path: Path, output_format: str, quality: str, title: str | None = None) -> dict:
     db = SessionLocal()
     output_path: Path | None = None
     try:
@@ -43,7 +44,7 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
         db.add(ProcessingHistory(job_id=job.id, from_status="pending", to_status="processing", message="Conversion started"))
         db.commit()
 
-        output_path = Path(settings.storage_dir).resolve() / f"{job_id}.{output_format}"
+        output_path = Path(settings.storage_dir).resolve() / safe_storage_filename(title or source_path.stem, output_format, job_id)
         result = VideoConverter(settings.max_processing_seconds).convert(
             source_path,
             output_path,
@@ -63,6 +64,7 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
                 if output_format in {"mp3", "wav", "aac", "flac"}
                 else f"video/{output_format}"
             ),
+            download_filename=safe_download_filename(title or source_path.stem, output_format),
             size_bytes=result["size_bytes"],
             sha256=storage.sha256(output_path),
             expires_at=expires_at,
@@ -99,8 +101,8 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
 
 
 @shared_task(bind=True, name="app.workers.tasks.process_uploaded_media_job")
-def process_uploaded_media_job(self, job_id: str, source_path: str, output_format: str, quality: str) -> dict:
-    return _process_local_media(job_id, Path(source_path), output_format, quality)
+def process_uploaded_media_job(self, job_id: str, source_path: str, output_format: str, quality: str, title: str | None = None) -> dict:
+    return _process_local_media(job_id, Path(source_path), output_format, quality, title)
 
 
 @shared_task(bind=True, max_retries=3)
@@ -113,6 +115,7 @@ def process_download_job(
     user_id: str | None = None,
     source_format_id: str | None = None,
     audio_format_id: str | None = None,
+    title: str | None = None,
 ) -> dict:
     db = SessionLocal()
     source_path: Path | None = None
@@ -188,7 +191,11 @@ def process_download_job(
         validate_public_url(source_url)
         storage = StorageService(settings.storage_dir)
         source_path = storage.base_dir / f"{job_id}-source"
-        output_path = storage.base_dir / f"{job_id}.{output_format}"
+        if not title and job.media_metadata_id:
+            metadata = db.get(MediaMetadata, job.media_metadata_id)
+            title = metadata.title if metadata else None
+        output_filename = safe_download_filename(title, output_format)
+        output_path = storage.base_dir / safe_storage_filename(title, output_format, job_id)
         if detect_platform(source_url).integration_key == "youtube":
             try:
                 owner = db.get(User, UUID(user_id)) if user_id else None
@@ -305,6 +312,7 @@ def process_download_job(
             object_key=str(output_path),
             storage_backend="local",
             mime_type=f"audio/{output_format}" if output_format in {"mp3", "wav", "aac", "flac"} else f"video/{output_format}",
+            download_filename=output_filename,
             size_bytes=result["size_bytes"],
             sha256=sha256,
             expires_at=expires_at,
