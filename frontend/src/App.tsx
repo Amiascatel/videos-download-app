@@ -271,7 +271,7 @@ function App() {
     setJob(null)
     setCreatingJob(true)
     try {
-      const mergeAudioId = selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio
+      const mergeAudioId = audioOutputSelected || (selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio)
         ? audioFormatId || undefined
         : undefined
       const created = await createDownloadJob(url, format, conversionQuality, sourceFormatId, mergeAudioId)
@@ -519,9 +519,9 @@ function App() {
                         : <><option value="mp3">MP3</option><option value="wav">WAV</option><option value="aac">AAC</option><option value="flac">FLAC</option></>}
                     </select>
                   </label>
-                  {selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio && audioSourceFormats.length > 0 && (
+                  {((selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio) || (audioOutputSelected && selectedSourceFormat?.has_video)) && audioSourceFormats.length > 0 && (
                     <label className="flex flex-col gap-1 text-xs font-semibold text-slate-400" htmlFor="audio-quality">
-                      Audio stream to merge
+                      {audioOutputSelected ? 'Audio stream quality' : 'Audio stream to merge'}
                       <select id="audio-quality" value={audioFormatId} onChange={(event) => setAudioFormatId(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm text-white outline-none">
                         {audioSourceFormats.map((item) => <option key={item.id} value={item.id}>{item.audio_codec ?? item.container.toUpperCase()} | {item.bitrate_kbps ? `${Math.round(item.bitrate_kbps)} kb/s` : item.container.toUpperCase()} | {formatOptionSize(item)}</option>)}
                       </select>

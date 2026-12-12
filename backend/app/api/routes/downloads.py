@@ -81,13 +81,15 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         (item for item in available_formats if item.get("id") == payload.audio_format_id),
         None,
     ) if payload.audio_format_id else None
+    video_formats = {"mp4", "webm", "mkv"}
+    audio_formats = {"mp3", "wav", "aac", "flac"}
     if payload.audio_format_id and (
         selected_audio is None
         or not selected_audio.get("has_audio")
         or selected_audio.get("has_video")
         or selected_format is None
-        or not selected_format.get("has_video")
-        or (selected_format and selected_format.get("has_audio"))
+        or (payload.format in video_formats and not selected_format.get("has_video"))
+        or (payload.format in video_formats and selected_format.get("has_audio"))
     ):
         raise HTTPException(
             status_code=422,
@@ -95,8 +97,6 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         )
     has_video_source = any(item.get("mime_type", "").startswith("video/") for item in available_formats)
     has_audio_source = any(item.get("mime_type", "").startswith("audio/") for item in available_formats)
-    video_formats = {"mp4", "webm", "mkv"}
-    audio_formats = {"mp3", "wav", "aac", "flac"}
     if payload.format in video_formats and (
         (selected_format is not None and not selected_format.get("has_video"))
         or (selected_format is None and has_audio_source and not has_video_source)
