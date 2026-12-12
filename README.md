@@ -29,9 +29,11 @@ a Celery worker runs FFmpeg. Completed output is available for 24 hours.
 
 The Chrome/Edge Manifest V3 extension in `browser-extension/` detects public
 page metadata on supported YouTube, Facebook, TikTok, and Instagram pages after
-you click **Scan this page**. It can open the existing app with the URL
-prefilled or send it for immediate analysis. Setup, supported flows, and
-permission details are in [browser-extension/README.md](browser-extension/README.md).
+you open them. It opens its popup for detected video pages in the active tab
+and marks those tabs with an **MF** badge; use the popup to send the URL to the
+existing app. Setup,
+supported flows, and permission details are in
+[browser-extension/README.md](browser-extension/README.md).
 
 ## Backend
 

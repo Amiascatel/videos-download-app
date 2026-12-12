@@ -15,41 +15,67 @@ initialize()
 async function initialize() {
   const settings = await chrome.runtime.sendMessage({ type: 'mediaflow:get-settings' })
   appUrl = settings?.appUrl || appUrl
-  const health = await chrome.runtime.sendMessage({ type: 'mediaflow:check-backend', appUrl })
-  connection.classList.toggle('offline', !health?.ok)
-  connection.querySelector('span:last-child').textContent = health?.message || 'Backend status unavailable.'
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  if (tab?.id) {
+    const stored = await chrome.runtime.sendMessage({ type: 'mediaflow:get-detection', tabId: tab.id })
+    if (stored?.pageInfo) renderDetection(stored.pageInfo)
+  }
+  chrome.runtime.sendMessage({ type: 'mediaflow:check-backend', appUrl }).then((health) => {
+    connection.classList.toggle('offline', !health?.ok)
+    connection.querySelector('span:last-child').textContent = health?.message || 'Backend status unavailable.'
+  })
 }
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === 'mediaflow:detection') {
+    if (message.pageInfo) renderDetection(message.pageInfo)
+    else clearDetectionDisplay()
+  }
+})
 
 async function scanCurrentPage() {
   scanButton.disabled = true
   statusMessage.textContent = 'Reading public page metadata…'
   detected.hidden = true
+  pageInfo = null
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
     if (!tab?.id || !tab.url) throw new Error('No active browser tab was found.')
     const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readPublicPageMetadata })
     pageInfo = injection?.result
     if (!pageInfo?.supported) throw new Error('This page is not on a supported site, or the browser does not allow access to it.')
-    document.querySelector('#site').textContent = pageInfo.site
-    document.querySelector('#title').textContent = pageInfo.title || 'Untitled media page'
-    document.querySelector('#page-url').textContent = new URL(pageInfo.url).hostname
-    const thumbnail = document.querySelector('#thumbnail')
-    if (pageInfo.thumbnail) {
-      thumbnail.src = pageInfo.thumbnail
-      thumbnail.hidden = false
-      thumbnail.onerror = () => { thumbnail.hidden = true }
-    } else {
-      thumbnail.removeAttribute('src')
-      thumbnail.hidden = true
-    }
-    document.querySelector('#empty').hidden = true
-    detected.hidden = false
-    statusMessage.textContent = 'Video page detected. Choose an action to continue.'
+    renderDetection(pageInfo)
   } catch (error) {
     statusMessage.textContent = error instanceof Error ? error.message : 'This page could not be scanned.'
   } finally {
     scanButton.disabled = false
   }
+}
+
+function clearDetectionDisplay() {
+  pageInfo = null
+  detected.hidden = true
+  document.querySelector('#empty').hidden = false
+  statusMessage.textContent = 'No supported video page is detected in this tab.'
+}
+
+function renderDetection(info) {
+  pageInfo = info
+  document.querySelector('#site').textContent = info.site
+  document.querySelector('#title').textContent = info.title || 'Untitled media page'
+  document.querySelector('#page-url').textContent = new URL(info.url).hostname
+  const thumbnail = document.querySelector('#thumbnail')
+  if (info.thumbnail) {
+    thumbnail.src = info.thumbnail
+    thumbnail.hidden = false
+    thumbnail.onerror = () => { thumbnail.hidden = true }
+  } else {
+    thumbnail.removeAttribute('src')
+    thumbnail.hidden = true
+  }
+  document.querySelector('#empty').hidden = true
+  detected.hidden = false
+  statusMessage.textContent = 'Video page detected automatically. Choose an action to continue.'
 }
 
 function readPublicPageMetadata() {
@@ -62,7 +88,7 @@ function readPublicPageMetadata() {
     { name: 'Instagram', domains: ['instagram.com'] },
   ]
   const site = supported.find((candidate) => candidate.domains.some((domain) => host === domain || host.endsWith(`.${domain}`)))
-  const path = pageUrl.pathname
+  const path = pageUrl.pathname.replace(/\/+$/, '') || '/'
   const isVideoPage = site?.name === 'YouTube'
     ? (host === 'youtu.be' ? path.length > 1 : (path === '/watch' && pageUrl.searchParams.has('v')) || /^\/(shorts|live|embed)\/[^/]+/.test(path))
     : site?.name === 'Facebook'

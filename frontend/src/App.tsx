@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   Check,
@@ -141,6 +141,7 @@ function progressStageLabel(stage: string): string {
 }
 
 function App() {
+  const analysisRequestRef = useRef(0)
   const [url, setUrl] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -207,12 +208,19 @@ function App() {
   }, [])
 
   useEffect(() => {
-    const sharedUrl = new URLSearchParams(window.location.hash.slice(1)).get('mediaUrl')
-    if (!sharedUrl) return
-    const shouldAnalyze = new URLSearchParams(window.location.hash.slice(1)).get('analyze') === '1'
-    setUrl(sharedUrl)
-    window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`)
-    if (shouldAnalyze) void runAnalysis(sharedUrl)
+    function receiveSharedUrl() {
+      const params = new URLSearchParams(window.location.hash.slice(1))
+      const sharedUrl = params.get('mediaUrl')
+      if (!sharedUrl) return
+      const shouldAnalyze = params.get('analyze') === '1'
+      setUrl(sharedUrl)
+      window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`)
+      if (shouldAnalyze) void runAnalysis(sharedUrl)
+    }
+
+    receiveSharedUrl()
+    window.addEventListener('hashchange', receiveSharedUrl)
+    return () => window.removeEventListener('hashchange', receiveSharedUrl)
   }, [])
 
   useEffect(() => {
@@ -235,11 +243,14 @@ function App() {
   }, [job])
 
   async function runAnalysis(targetUrl: string) {
+    const requestId = ++analysisRequestRef.current
+    setUrl(targetUrl)
     setError('')
     setAnalysis(null)
     setLoading(true)
     try {
       const result = await analyzeMedia(targetUrl)
+      if (requestId !== analysisRequestRef.current) return
       setAnalysis(result)
       const videoFormats = result.formats.filter((item) => item.has_video)
       const preferredVideo = videoFormats.find((item) => item.container === 'mp4' && item.video_codec?.startsWith('avc1'))
@@ -252,12 +263,13 @@ function App() {
       setAudioFormatId(preferredAudio?.id ?? '')
       setFormat(videoFormats.length ? 'mp4' : 'mp3')
     } catch (requestError) {
+      if (requestId !== analysisRequestRef.current) return
       setError(getApiErrorMessage(
         requestError,
         'The API is unavailable. Start the backend before analyzing media.',
       ))
     } finally {
-      setLoading(false)
+      if (requestId === analysisRequestRef.current) setLoading(false)
     }
   }
 

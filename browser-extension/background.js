@@ -1,6 +1,15 @@
 const DEFAULT_APP_URL = 'http://localhost'
+const detectionWrites = new Map()
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'mediaflow:detection') {
+    saveDetection(_sender.tab, message.pageInfo, message.pageUrl).then(() => sendResponse({ ok: true }))
+    return true
+  }
+  if (message?.type === 'mediaflow:get-detection') {
+    getDetection(message.tabId).then((pageInfo) => sendResponse({ pageInfo }))
+    return true
+  }
   if (message?.type === 'mediaflow:get-settings') {
     chrome.storage.sync.get({ appUrl: DEFAULT_APP_URL }, sendResponse)
     return true
@@ -20,6 +29,73 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true
   }
 })
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  getDetection(tabId).then((pageInfo) => showDetectionBadge(tabId, pageInfo))
+})
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === 'loading' || changeInfo.url) clearDetection(tabId)
+})
+
+chrome.tabs.onRemoved.addListener((tabId) => clearDetection(tabId))
+
+async function getDetection(tabId) {
+  if (!Number.isInteger(tabId)) return null
+  const key = `detected:${tabId}`
+  const result = await chrome.storage.session.get(key)
+  return result[key] || null
+}
+
+async function saveDetection(tab, pageInfo, reportedUrl) {
+  const tabId = tab?.id
+  if (!Number.isInteger(tabId)) return
+  const currentTab = await chrome.tabs.get(tabId).catch(() => null)
+  if (!currentTab?.url || typeof reportedUrl !== 'string' || new URL(currentTab.url).href !== new URL(reportedUrl).href) return
+  const key = `detected:${tabId}`
+  if (pageInfo?.supported && typeof pageInfo.url === 'string') {
+    if (new URL(pageInfo.url).href !== new URL(reportedUrl).href) return
+    await queueDetectionWrite(tabId, async () => {
+      const previous = await getDetection(tabId)
+      await chrome.storage.session.set({ [key]: pageInfo })
+      showDetectionBadge(tabId, pageInfo)
+      if (tab.active && previous?.url !== pageInfo.url && Number.isInteger(tab.windowId)) {
+        try {
+          await chrome.action.openPopup({ windowId: tab.windowId })
+        } catch {
+          // The per-tab badge remains visible if this browser cannot open the popup here.
+        }
+      }
+    })
+  } else {
+    await queueDetectionWrite(tabId, async () => {
+      await chrome.storage.session.remove(key)
+      showDetectionBadge(tabId, null)
+    })
+  }
+}
+
+function clearDetection(tabId) {
+  void queueDetectionWrite(tabId, async () => {
+    await chrome.storage.session.remove(`detected:${tabId}`)
+    showDetectionBadge(tabId, null)
+  })
+}
+
+function queueDetectionWrite(tabId, operation) {
+  const previous = detectionWrites.get(tabId) || Promise.resolve()
+  const current = previous.catch(() => {}).then(operation)
+  detectionWrites.set(tabId, current)
+  return current.finally(() => {
+    if (detectionWrites.get(tabId) === current) detectionWrites.delete(tabId)
+  })
+}
+
+function showDetectionBadge(tabId, pageInfo) {
+  chrome.action.setBadgeBackgroundColor({ tabId, color: '#a3e635' })
+  chrome.action.setBadgeText({ tabId, text: pageInfo ? 'MF' : '' })
+  chrome.action.setTitle({ tabId, title: pageInfo ? `MediaFlow detected: ${pageInfo.site}` : 'MediaFlow Companion' })
+}
 
 function normalizeAppUrl(value) {
   const parsed = new URL(value)
@@ -69,6 +145,19 @@ async function openMediaFlow(appUrl, pageUrl, analyze) {
   source.hash = ''
   const handoff = new URL(app.href)
   handoff.hash = new URLSearchParams({ mediaUrl: source.href, analyze: analyze ? '1' : '0' }).toString()
-  await chrome.tabs.create({ url: handoff.href })
+  const tabKey = `mediaflow-tab:${app.origin}`
+  const saved = await chrome.storage.session.get(tabKey)
+  if (Number.isInteger(saved[tabKey])) {
+    try {
+      const existingTab = await chrome.tabs.get(saved[tabKey])
+      await chrome.tabs.update(saved[tabKey], { url: handoff.href, active: true })
+      chrome.windows.update(existingTab.windowId, { focused: true }).catch(() => {})
+      return { ok: true, reused: true }
+    } catch {
+      await chrome.storage.session.remove(tabKey)
+    }
+  }
+  const created = await chrome.tabs.create({ url: handoff.href })
+  if (Number.isInteger(created.id)) await chrome.storage.session.set({ [tabKey]: created.id })
   return { ok: true }
 }
