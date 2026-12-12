@@ -116,6 +116,7 @@ def process_download_job(
     source_format_id: str | None = None,
     audio_format_id: str | None = None,
     title: str | None = None,
+    session_required: bool = False,
 ) -> dict:
     db = SessionLocal()
     source_path: Path | None = None
@@ -197,10 +198,10 @@ def process_download_job(
         output_filename = safe_download_filename(title, output_format)
         output_path = storage.base_dir / safe_storage_filename(title, output_format, job_id)
         if detect_platform(source_url).integration_key == "youtube":
-            try:
-                owner = db.get(User, UUID(user_id)) if user_id else None
-                cookie_export = decrypt_session(owner.youtube_session_encrypted) if owner and owner.youtube_session_encrypted else None
-                source_path = YouTubeIntegration.download(
+            owner = db.get(User, UUID(user_id)) if user_id else None
+
+            def download_youtube_source(cookie_export):
+                return YouTubeIntegration.download(
                     source_url,
                     str(storage.base_dir / f"{job_id}-source.%(ext)s"),
                     settings.max_upload_bytes,
@@ -211,15 +212,42 @@ def process_download_job(
                     progress_hook=yt_dlp_progress,
                     postprocessor_hook=yt_dlp_postprocessor,
                 )
+
+            try:
+                cookie_export = (
+                    decrypt_session(owner.youtube_session_encrypted)
+                    if session_required and owner and owner.youtube_session_encrypted
+                    else None
+                )
+                source_path = download_youtube_source(cookie_export)
             except Exception as exc:
                 error_code, error_message = classify_youtube_error(exc)
-                logging.getLogger(__name__).warning(
-                    "yt-dlp download failed job_id=%s code=%s exception=%s",
-                    job_id,
-                    error_code,
-                    type(exc).__name__,
+                can_retry_with_session = (
+                    not session_required
+                    and owner is not None
+                    and owner.youtube_session_encrypted is not None
+                    and error_code in {"sign_in_required", "verification_required", "age_restricted", "private_video"}
                 )
-                raise YouTubeAccessError(error_code, error_message) from exc
+                if can_retry_with_session:
+                    try:
+                        source_path = download_youtube_source(decrypt_session(owner.youtube_session_encrypted))
+                    except Exception as retry_exc:
+                        error_code, error_message = classify_youtube_error(retry_exc)
+                        logging.getLogger(__name__).warning(
+                            "yt-dlp authenticated download failed job_id=%s code=%s exception=%s",
+                            job_id,
+                            error_code,
+                            type(retry_exc).__name__,
+                        )
+                        raise YouTubeAccessError(error_code, error_message) from retry_exc
+                else:
+                    logging.getLogger(__name__).warning(
+                        "yt-dlp download failed job_id=%s code=%s exception=%s",
+                        job_id,
+                        error_code,
+                        type(exc).__name__,
+                    )
+                    raise YouTubeAccessError(error_code, error_message) from exc
             if source_path.stat().st_size > settings.max_upload_bytes:
                 raise MediaProcessingError("The source exceeds the allowed file size.")
             job.progress = 100

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from yt_dlp import YoutubeDL
 
-from app.integrations.youtube_session import validate_cookie_export
+from app.integrations.youtube_session import YouTubeSessionError, validate_cookie_export
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +41,20 @@ class _YtDlpLogger:
 
 
 def classify_youtube_error(error: BaseException) -> tuple[str, str]:
-    text = str(error).lower()
+    text = str(error).lower().replace(chr(0x2019), "'").replace(chr(0x2018), "'")
     cases = (
-        (("sign in to confirm", "not a bot", "confirm your age", "age-restricted"), "sign_in_required", "YouTube requires an authorized account session for this video. Connect your own YouTube session if you can view it, or use an original file you own.",),
+        (("confirm your age", "age-restricted", "age restricted", "age verification required"), "age_restricted", "YouTube marks this video as age-restricted. Connect your own session only if your account is eligible to view it, or provide an authorized original file.",),
+        (("sign in to confirm you're not a bot", "sign in to confirm you are not a bot", "confirm you're not a bot", "confirm you are not a bot"), "verification_required", "YouTube requested sign-in verification for this request. This does not establish an age or regional restriction. If you can play the video while signed in, you may connect your own session; MediaFlow cannot bypass the verification check.",),
+        (("cookies are no longer valid", "cookies have expired", "cookie has expired", "invalid youtube session", "invalid authentication cookie", "stored youtube session cannot be decrypted"), "session_invalid", "The saved YouTube session appears expired or invalid. Reconnect your own session if you can view this video, or provide an authorized original file.",),
+        (("login required", "sign in to view", "sign in to access", "requires authentication", "authentication required"), "sign_in_required", "YouTube requires an authorized account session for this video. Connect your own session if you can view it, or provide an authorized original file.",),
         (("private video", "video is private"), "private_video", "This video is private. Connect an account that is authorized to view it, or upload an original file you own.",),
-        (("not available in your country", "geo-restricted", "geographic restriction", "blocked in your country"), "geo_restricted", "This video is unavailable in this region. Use an authorized source available in your region.",),
+        (("not available in your country", "not available in your region", "geo-restricted", "geographic restriction", "blocked in your country", "blocked in your region"), "geo_restricted", "This video is unavailable in this region. Account sign-in will not change the regional restriction; use an authorized source available in your region.",),
         (("too many requests", "http error 429", "status code 429", "rate limit"), "rate_limited", "YouTube temporarily rate-limited this request. Wait before retrying.",),
+        (("unable to download webpage", "unable to download api page", "urlopen error", "name resolution", "network is unreachable", "connection reset", "connection timed out", "timed out"), "network_error", "MediaFlow could not reach YouTube to inspect this video. Check backend connectivity and retry; this does not indicate an account restriction.",),
+        (("http error 403", "http error 401", "forbidden"), "request_denied", "YouTube denied this extraction request. The response does not identify an age or regional restriction; retry later or connect your own session only if you can view the video.",),
         (("video unavailable", "has been removed", "does not exist", "unavailable video"), "video_unavailable", "This video is unavailable or has been removed.",),
-        (("challenge solver", "javascript challenge", "js challenge", "nsig extraction failed", "signature extraction failed", "no supported javascript runtime"), "challenge_unavailable", "YouTube requires a JavaScript challenge component that MediaFlow does not run. Upload an original file you own or use a provider-approved download.",),
+        (("requested format is not available", "format is not available", "no video formats found", "no playable formats"), "formats_unavailable", "YouTube did not provide a supported, downloadable format for this video.",),
+        (("challenge solver", "javascript challenge", "js challenge", "nsig extraction failed", "signature extraction failed", "no supported javascript runtime"), "player_runtime_unavailable", "YouTube's player data could not be processed because the supported JavaScript runtime is unavailable. Retry after the backend runtime is installed; this is not an account restriction.",),
     )
     for markers, code, message in cases:
         if any(marker in text for marker in markers):
@@ -86,29 +92,61 @@ def get_video_id(url: str) -> str | None:
 
 class YouTubeIntegration:
     async def inspect(self, url: str, cookie_export: str | None = None) -> dict:
-        # oEmbed remains useful when yt-dlp cannot retrieve playable formats.
+        # Anonymous extraction is preferred. A user's session is retried only
+        # when anonymous access returned no formats or an access-specific error.
+        error_code: str | None = None
+        availability_message: str | None = None
         try:
-            with _session_cookiefile(cookie_export) as cookiefile:
-                extracted = await asyncio.to_thread(self._extract, url, False, None, None, cookiefile)
-            formats = self._public_formats(extracted)
-            return {
-                "accepted": True,
-                "id": str(extracted.get("id") or get_video_id(url) or "youtube"),
-                "title": extracted.get("title") or "YouTube video",
-                "duration_seconds": extracted.get("duration"),
-                "thumbnail_url": extracted.get("thumbnail"),
-                "formats": formats,
-                "download_available": bool(formats),
-                "metadata_only": not bool(formats),
-                "availability_message": (
-                    None if formats else "YouTube did not provide downloadable formats for this video."
-                ),
-                "availability_code": None if formats else "formats_unavailable",
-            }
+            extracted = await asyncio.to_thread(self._extract, url, False)
+            result = self._analysis_result(url, extracted, session_required=False)
+            if result["download_available"]:
+                return result
+            error_code = "formats_unavailable"
+            availability_message = "YouTube returned no downloadable formats without an account session."
         except Exception as exc:
             error_code, availability_message = classify_youtube_error(exc)
             logger.warning("yt-dlp inspect failed platform=youtube code=%s exception=%s", error_code, type(exc).__name__)
-            return await self._oembed(url, availability_message, error_code)
+
+        retry_with_session = error_code in {
+            "formats_unavailable", "sign_in_required", "verification_required",
+            "age_restricted", "private_video",
+        }
+        if cookie_export and retry_with_session:
+            try:
+                with _session_cookiefile(cookie_export) as cookiefile:
+                    extracted = await asyncio.to_thread(self._extract, url, False, None, None, cookiefile)
+                result = self._analysis_result(url, extracted, session_required=True)
+                if result["download_available"]:
+                    return result
+                error_code = "formats_unavailable"
+                availability_message = "The connected session did not expose a supported downloadable format."
+            except YouTubeSessionError:
+                error_code, availability_message = classify_youtube_error(
+                    RuntimeError("The stored YouTube session cookie has expired or is invalid")
+                )
+                logger.warning("yt-dlp authenticated inspect failed platform=youtube code=%s", error_code)
+            except Exception as exc:
+                error_code, availability_message = classify_youtube_error(exc)
+                logger.warning("yt-dlp authenticated inspect failed platform=youtube code=%s exception=%s", error_code, type(exc).__name__)
+
+        return await self._oembed(url, availability_message, error_code)
+
+    @classmethod
+    def _analysis_result(cls, url: str, extracted: dict, session_required: bool) -> dict:
+        formats = cls._public_formats(extracted)
+        return {
+            "accepted": True,
+            "id": str(extracted.get("id") or get_video_id(url) or "youtube"),
+            "title": extracted.get("title") or "YouTube video",
+            "duration_seconds": extracted.get("duration"),
+            "thumbnail_url": extracted.get("thumbnail"),
+            "formats": formats,
+            "download_available": bool(formats),
+            "metadata_only": not bool(formats),
+            "availability_message": None if formats else "YouTube did not provide downloadable formats for this video.",
+            "availability_code": None if formats else "formats_unavailable",
+            "session_required": session_required if formats else False,
+        }
 
     @staticmethod
     def _extract(
@@ -137,7 +175,12 @@ class YouTubeIntegration:
             "allow_unplayable_formats": False,
             # Do not run third-party YouTube challenge solvers or fetch remote solver code.
             "remote_components": [],
-            "js_runtimes": {},
+            # Use yt-dlp's supported local Deno runtime when installed. Remote
+            # solver downloads remain disabled; yt-dlp-ejs comes from the
+            # pinned local Python dependency.
+            "js_runtimes": {"deno": {}},
+            # Keep yt-dlp's maintained default player-client set. Hard-coding
+            # clients here makes extraction brittle as YouTube changes them.
             "extractor_args": {},
             "format": format_selector or "bestvideo*+bestaudio/best",
             "outtmpl": output or "%(id)s.%(ext)s",
@@ -210,12 +253,14 @@ class YouTubeIntegration:
             return {
                 "accepted": False,
                 "failure_status": 504,
+                "failure_code": "metadata_timeout",
                 "reason": "YouTube metadata lookup timed out.",
             }
         except httpx.HTTPError:
             return {
                 "accepted": False,
                 "failure_status": 502,
+                "failure_code": "metadata_unreachable",
                 "reason": "YouTube metadata could not be reached.",
             }
 
@@ -223,12 +268,14 @@ class YouTubeIntegration:
             return {
                 "accepted": False,
                 "failure_status": 422,
+                "failure_code": "metadata_unavailable",
                 "reason": "YouTube did not return metadata for this video. It may be private, removed, or unavailable for embedding.",
             }
         if not response.is_success:
             return {
                 "accepted": False,
                 "failure_status": 502,
+                "failure_code": "metadata_http_error",
                 "reason": f"YouTube metadata lookup returned HTTP status {response.status_code}.",
             }
 
@@ -238,6 +285,7 @@ class YouTubeIntegration:
             return {
                 "accepted": False,
                 "failure_status": 502,
+                "failure_code": "metadata_invalid_response",
                 "reason": "YouTube returned an invalid metadata response.",
             }
 
@@ -246,6 +294,7 @@ class YouTubeIntegration:
             return {
                 "accepted": False,
                 "failure_status": 502,
+                "failure_code": "metadata_missing_title",
                 "reason": "YouTube metadata did not include a title.",
             }
 

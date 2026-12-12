@@ -1,3 +1,5 @@
+import time
+
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import get_settings
@@ -45,10 +47,14 @@ def validate_cookie_export(contents: bytes) -> str:
         domain = fields[0].lower()
         if domain not in allowed_domains:
             raise YouTubeSessionError("Only YouTube and Google cookies are accepted.")
-        if fields[5] and fields[6]:
+        try:
+            expires_at = int(fields[4])
+        except ValueError as exc:
+            raise YouTubeSessionError("The cookie export contains an invalid expiration value.") from exc
+        if fields[5] and fields[6] and (expires_at == 0 or expires_at > int(time.time())):
             valid_cookie = True
     if not valid_cookie:
-        raise YouTubeSessionError("The cookie export contains no usable YouTube session cookies.")
+        raise YouTubeSessionError("The cookie export contains no unexpired YouTube or Google cookies. Export your current session again.")
     return text
 
 

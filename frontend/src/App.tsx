@@ -499,8 +499,10 @@ function App() {
                           ? 'Metadata preview only — no downloadable formats are available for this link.'
                           : 'No downloadable formats are available for this link.'}
                     </p>
-                    {analysis.availability_code === 'sign_in_required' && !youtubeSessionConnected && (
-                      <button type="button" onClick={() => { setAuthMode('login'); setAuthOpen(true) }} className="mt-2 text-xs font-bold text-cyan underline">Connect your own YouTube session in Account</button>
+                    {['sign_in_required', 'verification_required', 'age_restricted', 'private_video', 'session_invalid'].includes(analysis.availability_code ?? '') && (!youtubeSessionConnected || analysis.availability_code === 'session_invalid') && (
+                      <button type="button" onClick={() => { setAuthMode('login'); setAuthOpen(true) }} className="mt-2 text-xs font-bold text-cyan underline">
+                        {authenticated ? (youtubeSessionConnected ? 'Reconnect your YouTube session' : 'Connect your own YouTube session') : 'Sign in to MediaFlow to connect your own YouTube session'}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -558,6 +560,11 @@ function App() {
                   </a>
                 )}
                 {job.status === 'failed' && job.error_message && <p className="mt-3 text-sm text-red-200">{job.error_message}</p>}
+                {job.status === 'failed' && ['session_invalid', 'sign_in_required', 'verification_required', 'age_restricted', 'private_video'].includes(job.error_code ?? '') && (
+                  <button type="button" onClick={() => { setAuthMode('login'); setAuthOpen(true) }} className="mt-2 text-xs font-bold text-cyan underline">
+                    {authenticated ? (youtubeSessionConnected ? 'Reconnect your YouTube session' : 'Connect your own YouTube session') : 'Sign in to MediaFlow to connect your own YouTube session'}
+                  </button>
+                )}
               </div>
             )}
 

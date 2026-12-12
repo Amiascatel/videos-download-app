@@ -34,7 +34,7 @@ async def analyze_media(payload: MediaAnalysisRequest, user: User | None = Depen
     if not result["accepted"]:
         raise HTTPException(
             status_code=result.get("failure_status", status.HTTP_422_UNPROCESSABLE_ENTITY),
-            detail={"code": "analysis_unavailable", "message": result["reason"]},
+            detail={"code": result.get("failure_code", "analysis_unavailable"), "message": result["reason"]},
         )
 
     formats = [

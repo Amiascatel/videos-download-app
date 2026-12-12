@@ -57,7 +57,7 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
     if not analysis["accepted"]:
         raise HTTPException(
             status_code=analysis.get("failure_status", 422),
-            detail={"code": "analysis_unavailable", "message": analysis["reason"]},
+            detail={"code": analysis.get("failure_code", "analysis_unavailable"), "message": analysis["reason"]},
         )
     if not analysis.get("download_available", False):
         raise HTTPException(
@@ -181,6 +181,7 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
                 task_source_format_id,
                 task_audio_format_id,
                 analysis.get("title"),
+                bool(analysis.get("session_required")),
             ],
         )
         job.celery_task_id = task.id
