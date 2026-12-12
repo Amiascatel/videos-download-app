@@ -15,6 +15,8 @@ class Settings(BaseSettings):
         default="postgresql+psycopg://mediaflow:mediaflow@localhost:5432/mediaflow",
         validation_alias="DATABASE_URL",
     )
+    redis_url: str = Field(default="redis://redis:6379/0", validation_alias="REDIS_URL")
+    analysis_cache_ttl_seconds: int = Field(default=300, validation_alias="ANALYSIS_CACHE_TTL_SECONDS")
     cors_origins: list[str] = Field(
         default=["http://localhost:5173"],
         validation_alias="CORS_ORIGINS",
@@ -22,7 +24,10 @@ class Settings(BaseSettings):
     storage_dir: str = "./storage"
     max_upload_bytes: int = 2_147_483_648
     max_processing_seconds: int = 21_600
-    jwt_secret: str = "change-this-development-secret"
+    jwt_secret: str = Field(
+        default="change-this-development-secret",
+        validation_alias="JWT_SECRET",
+    )
     youtube_session_encryption_key: str | None = Field(default=None, validation_alias="YOUTUBE_SESSION_ENCRYPTION_KEY")
 
 

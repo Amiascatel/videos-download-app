@@ -25,8 +25,11 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg://mediaflow:mediaflow@postgres:5432/mediaflow
+      REDIS_URL: redis://redis:6379/0
+      ANALYSIS_CACHE_TTL_SECONDS: ${ANALYSIS_CACHE_TTL_SECONDS:-300}
       CORS_ORIGINS: '["http://localhost"]'
       STORAGE_DIR: /storage
+      JWT_SECRET: ${JWT_SECRET:-change-this-development-secret}
       YOUTUBE_SESSION_ENCRYPTION_KEY: ${YOUTUBE_SESSION_ENCRYPTION_KEY:-}
     volumes:
       - media_storage:/storage

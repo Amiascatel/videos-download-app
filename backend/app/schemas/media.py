@@ -16,7 +16,17 @@ class MediaFormat(BaseModel):
     id: str
     container: str
     quality: str | None = None
+    height: int | None = None
+    fps: float | None = None
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    bitrate_kbps: float | None = None
     size_bytes: int | None = None
+    filesize_approx: int | None = None
+    estimated_size_bytes: int | None = None
+    size_source: str | None = None
+    has_video: bool = False
+    has_audio: bool = False
     mime_type: str | None = None
 
 

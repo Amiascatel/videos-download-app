@@ -91,6 +91,48 @@ function getCreateJobErrorMessage(error: unknown): string {
   return getApiErrorMessage(error, 'Could not create the job. Check that the backend is running and try again.')
 }
 
+function formatBytes(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return 'Size unavailable'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
+}
+
+function formatResolution(height?: number): string {
+  if (!height) return 'Audio'
+  if (height >= 2160) return `${height}p 4K`
+  if (height >= 1440) return `${height}p 2K`
+  if (height >= 1080) return `${height}p Full HD`
+  if (height >= 720) return `${height}p HD`
+  return `${height}p`
+}
+
+function sourceFormatLabel(item: MediaAnalysis['formats'][number]): string {
+  const details = [formatResolution(item.height), item.container.toUpperCase()]
+  if (item.video_codec) details.push(item.video_codec)
+  if (item.fps) details.push(`${item.fps} FPS`)
+  details.push(item.has_audio ? 'Audio included' : item.has_video ? 'Needs audio merge' : (item.audio_codec ?? 'Audio'))
+  return details.join(' · ')
+}
+
+function progressStageLabel(stage: string): string {
+  const labels: Record<string, string> = {
+    pending: 'Queued',
+    preparing_download: 'Preparing download',
+    downloading: 'Downloading',
+    merging_audio_video: 'Merging audio and video',
+    finalizing: 'Finalizing file',
+    download_ready: 'Download ready',
+    failed: 'Processing failed',
+  }
+  return labels[stage] ?? 'Processing'
+}
+
 function App() {
   const [url, setUrl] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -103,7 +145,9 @@ function App() {
   const [uploadFormat, setUploadFormat] = useState('mp3')
   const [uploading, setUploading] = useState(false)
   const [format, setFormat] = useState('mp4')
-  const [quality, setQuality] = useState('medium')
+  const [conversionQuality, setConversionQuality] = useState('medium')
+  const [sourceFormatId, setSourceFormatId] = useState('')
+  const [audioFormatId, setAudioFormatId] = useState('')
   const [history, setHistory] = useState<DownloadJob[]>([])
   const [authOpen, setAuthOpen] = useState(false)
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
@@ -114,11 +158,34 @@ function App() {
   const [youtubeSessionConnected, setYoutubeSessionConnected] = useState(false)
   const [youtubeCookieFile, setYoutubeCookieFile] = useState<File | null>(null)
   const [youtubeSessionBusy, setYoutubeSessionBusy] = useState(false)
+  const selectedSourceFormat = analysis?.formats.find((item) => item.id === sourceFormatId)
+  const selectedAudioFormat = analysis?.formats.find((item) => item.id === audioFormatId)
+  const videoSourceFormats = analysis?.formats.filter((item) => item.has_video) ?? []
+  const audioSourceFormats = analysis?.formats.filter((item) => item.has_audio && !item.has_video) ?? []
+  const selectableSourceFormats = videoSourceFormats.length ? videoSourceFormats : audioSourceFormats
+  const estimatedDownloadBytes = selectedSourceFormat
+    ? (selectedSourceFormat.estimated_size_bytes ?? selectedSourceFormat.size_bytes ?? selectedSourceFormat.filesize_approx ?? 0)
+      + (selectedSourceFormat.has_video && !selectedSourceFormat.has_audio
+        ? (selectedAudioFormat?.estimated_size_bytes ?? selectedAudioFormat?.size_bytes ?? selectedAudioFormat?.filesize_approx ?? 0)
+        : 0)
+    : 0
+  const sizeIsEstimated = Boolean(selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio)
+    || selectedSourceFormat?.size_source !== 'exact'
+    || (selectedAudioFormat && selectedAudioFormat.size_source !== 'exact')
 
   useEffect(() => {
     if (!authenticated) return
     getYoutubeSessionStatus().then((result) => setYoutubeSessionConnected(result.connected)).catch(() => setYoutubeSessionConnected(false))
   }, [authenticated])
+
+  useEffect(() => {
+    const clearInvalidSession = () => {
+      setAuthenticated(false)
+      setYoutubeSessionConnected(false)
+    }
+    window.addEventListener('mediaflow:auth-invalid', clearInvalidSession)
+    return () => window.removeEventListener('mediaflow:auth-invalid', clearInvalidSession)
+  }, [])
 
   useEffect(() => {
     const sharedUrl = new URLSearchParams(window.location.hash.slice(1)).get('mediaUrl')
@@ -154,7 +221,16 @@ function App() {
     try {
       const result = await analyzeMedia(url)
       setAnalysis(result)
-      setFormat(result.formats.some((item) => item.mime_type?.startsWith('video/')) ? 'mp4' : 'mp3')
+      const videoFormats = result.formats.filter((item) => item.has_video)
+      const preferredVideo = videoFormats.find((item) => item.container === 'mp4' && item.video_codec?.startsWith('avc1'))
+        ?? videoFormats.find((item) => item.container === 'mp4')
+        ?? [...videoFormats].sort((left, right) => (right.height ?? 0) - (left.height ?? 0))[0]
+      const audioFormats = result.formats.filter((item) => item.has_audio && !item.has_video)
+      const preferredAudio = [...audioFormats].sort((left, right) => (right.bitrate_kbps ?? 0) - (left.bitrate_kbps ?? 0))[0]
+      const firstSource = preferredVideo ?? preferredAudio ?? result.formats[0]
+      setSourceFormatId(firstSource?.id ?? '')
+      setAudioFormatId(preferredAudio?.id ?? '')
+      setFormat(videoFormats.length ? 'mp4' : 'mp3')
     } catch (requestError) {
       setError(getApiErrorMessage(
         requestError,
@@ -176,7 +252,10 @@ function App() {
     setJob(null)
     setCreatingJob(true)
     try {
-      const created = await createDownloadJob(url, format, quality)
+      const mergeAudioId = selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio
+        ? audioFormatId || undefined
+        : undefined
+      const created = await createDownloadJob(url, format, conversionQuality, sourceFormatId, mergeAudioId)
       setJob(created)
       setHistory((current) => [created, ...current])
     } catch (requestError) {
@@ -203,7 +282,7 @@ function App() {
     setUploading(true)
     setJob(null)
     try {
-      const created = await uploadMediaFile(uploadFile, uploadFormat, quality)
+      const created = await uploadMediaFile(uploadFile, uploadFormat, conversionQuality)
       setJob(created)
       setHistory((current) => [created, ...current])
       setUploadFile(null)

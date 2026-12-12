@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
@@ -99,7 +100,16 @@ def process_uploaded_media_job(self, job_id: str, source_path: str, output_forma
 
 
 @shared_task(bind=True, max_retries=3)
-def process_download_job(self, job_id: str, source_url: str, output_format: str, quality: str, user_id: str | None = None) -> dict:
+def process_download_job(
+    self,
+    job_id: str,
+    source_url: str,
+    output_format: str,
+    quality: str,
+    user_id: str | None = None,
+    source_format_id: str | None = None,
+    audio_format_id: str | None = None,
+) -> dict:
     db = SessionLocal()
     source_path: Path | None = None
     output_path: Path | None = None
@@ -110,8 +120,54 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
 
         job.status = "processing"
         job.progress = 5
+        job.progress_stage = "preparing_download"
+        job.downloaded_bytes = 0
+        job.total_bytes = None
+        job.download_speed_bps = None
+        job.eta_seconds = None
         job.started_at = datetime.now(timezone.utc)
         db.commit()
+
+        last_progress_commit = 0.0
+
+        def persist_download_progress(downloaded=0, total=None, speed=None, eta=None, stage="downloading"):
+            nonlocal last_progress_commit
+            now = time.monotonic()
+            stage_changed = job.progress_stage != stage
+            if not stage_changed and now - last_progress_commit < 0.75:
+                return
+            job.progress_stage = stage
+            job.downloaded_bytes = max(0, int(downloaded or 0))
+            job.total_bytes = int(total) if total else None
+            job.download_speed_bps = float(speed) if isinstance(speed, (int, float)) else None
+            job.eta_seconds = int(eta) if isinstance(eta, (int, float)) else None
+            if total and total > 0:
+                job.progress = min(45, 5 + int(min(downloaded, total) / total * 40))
+            db.commit()
+            last_progress_commit = now
+
+        def yt_dlp_progress(data):
+            status_name = data.get("status")
+            if status_name == "finished":
+                persist_download_progress(
+                    data.get("downloaded_bytes"),
+                    data.get("total_bytes") or data.get("total_bytes_estimate"),
+                    data.get("speed"),
+                    data.get("eta"),
+                    "merging_audio_video",
+                )
+            elif status_name == "downloading":
+                persist_download_progress(
+                    data.get("downloaded_bytes"),
+                    data.get("total_bytes") or data.get("total_bytes_estimate"),
+                    data.get("speed"),
+                    data.get("eta"),
+                    "downloading",
+                )
+
+        def yt_dlp_postprocessor(data):
+            if data.get("status") in {"started", "processing"}:
+                persist_download_progress(stage="merging_audio_video")
 
         validate_public_url(source_url)
         storage = StorageService(settings.storage_dir)
@@ -126,6 +182,11 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
                     str(storage.base_dir / f"{job_id}-source.%(ext)s"),
                     settings.max_upload_bytes,
                     cookie_export=cookie_export,
+                    video_format_id=source_format_id,
+                    audio_format_id=audio_format_id,
+                    output_format=output_format if output_format in {"mp4", "webm", "mkv"} else "mp4",
+                    progress_hook=yt_dlp_progress,
+                    postprocessor_hook=yt_dlp_postprocessor,
                 )
             except Exception as exc:
                 error_code, error_message = classify_youtube_error(exc)
@@ -139,6 +200,7 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
             if source_path.stat().st_size > settings.max_upload_bytes:
                 raise MediaProcessingError("The source exceeds the allowed file size.")
             job.progress = 40
+            job.progress_stage = "finalizing"
             db.commit()
         else:
             current_url = source_url
@@ -160,15 +222,25 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
 
                         expected_size = int(response.headers["content-length"]) if response.headers.get("content-length", "").isdigit() else None
                         downloaded = 0
+                        started = time.monotonic()
+                        last_update = started
                         with source_path.open("wb") as file:
                             for chunk in response.iter_bytes(chunk_size=1024 * 1024):
                                 downloaded += len(chunk)
                                 if downloaded > settings.max_upload_bytes:
                                     raise MediaProcessingError("The source exceeds the allowed file size.")
                                 file.write(chunk)
-                                if expected_size:
-                                    job.progress = min(35, 5 + int(downloaded / expected_size * 30))
+                                now = time.monotonic()
+                                if now - last_update >= 0.75 or (expected_size and downloaded >= expected_size):
+                                    elapsed = max(0.001, now - started)
+                                    persist_download_progress(
+                                        downloaded,
+                                        expected_size,
+                                        downloaded / elapsed,
+                                        (expected_size - downloaded) / (downloaded / elapsed) if expected_size and downloaded else None,
+                                    )
                                     db.commit()
+                                    last_update = now
                 break
             else:
                 raise MediaProcessingError("The source exceeded the allowed redirect limit.")
@@ -177,6 +249,7 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
             raise MediaProcessingError("The authorized source could not be downloaded.")
 
         job.progress = 45
+        job.progress_stage = "finalizing"
         db.commit()
 
         if output_format in {"mp4", "webm", "mkv", "mp3", "wav", "aac", "flac"}:
@@ -185,6 +258,8 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
                 output_path,
                 output_format,
                 quality,
+                job.duration_seconds,
+                lambda detail: _update_conversion_progress(db, job, detail),
             )
         else:
             raise MediaProcessingError("The requested format is not allowed.")
@@ -203,6 +278,7 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
         db.add(file_record)
         job.status = "completed"
         job.progress = 100
+        job.progress_stage = "download_ready"
         job.actual_size_bytes = result["size_bytes"]
         job.completed_at = datetime.now(timezone.utc)
         job.expires_at = expires_at
@@ -230,11 +306,21 @@ def process_download_job(self, job_id: str, source_url: str, output_format: str,
         db.close()
 
 
+def _update_conversion_progress(db, job, detail: dict) -> None:
+    duration = detail.get("duration_seconds")
+    out_time = detail.get("out_time_seconds")
+    if duration and isinstance(out_time, (int, float)):
+        job.progress = max(45, min(95, 45 + int(out_time / duration * 50)))
+    job.progress_stage = "finalizing"
+    db.commit()
+
+
 def _fail_download_job(db, job_id: str, message: str, error_code: str = "processing_failed") -> dict:
     job = db.get(ProcessingJob, job_id)
     if job is not None:
         previous_status = job.status
         job.status = "failed"
+        job.progress_stage = "failed"
         job.error_code = error_code
         job.error_message = message
         job.completed_at = datetime.now(timezone.utc)

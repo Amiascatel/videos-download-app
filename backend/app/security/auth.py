@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import logging
 from uuid import UUID
 
 from argon2 import PasswordHasher
@@ -15,6 +16,7 @@ from app.models.user import User
 settings = get_settings()
 password_hasher = PasswordHasher()
 bearer_scheme = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
 
 
 def hash_password(password: str) -> str:
@@ -67,9 +69,15 @@ def get_optional_user(
     try:
         payload = jwt.decode(credentials.credentials, secret, algorithms=["HS256"])
         user_id = UUID(payload["sub"])
-    except (JWTError, KeyError, ValueError, TypeError) as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_token", "message": "The access token is invalid."}) from exc
+    except (JWTError, KeyError, ValueError, TypeError):
+        # Media analysis, uploads, and job creation are public endpoints. An
+        # expired browser token must not turn those anonymous-capable requests
+        # into authentication failures. Protected endpoints still use
+        # get_current_user and reject the same credential.
+        logger.info("optional_auth_rejected reason=invalid_or_expired_token")
+        return None
     user = db.get(User, user_id)
     if user is None or not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_user", "message": "The user is unavailable."})
+        logger.info("optional_auth_rejected reason=user_unavailable")
+        return None
     return user

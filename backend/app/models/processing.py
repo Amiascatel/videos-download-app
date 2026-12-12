@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -21,6 +21,12 @@ class ProcessingJob(Base):
     job_type: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    progress_stage: Mapped[str] = mapped_column(String(40), nullable=False, default="pending")
+    downloaded_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_bytes: Mapped[int | None] = mapped_column(Integer)
+    download_speed_bps: Mapped[float | None] = mapped_column(Float)
+    eta_seconds: Mapped[int | None] = mapped_column(Integer)
+    duration_seconds: Mapped[float | None] = mapped_column(Float)
     requested_format: Mapped[str | None] = mapped_column(String(20))
     requested_quality: Mapped[str | None] = mapped_column(String(30))
     celery_task_id: Mapped[str | None] = mapped_column(String(255))

@@ -1,7 +1,7 @@
 import os
 import subprocess
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 import imageio_ffmpeg
 
@@ -30,6 +30,8 @@ class VideoConverter:
         output: str | Path,
         output_format: Literal["mp4", "webm", "mkv", "mp3", "wav", "aac", "flac"],
         quality: Literal["low", "medium", "high"] = "medium",
+        duration_seconds: float | None = None,
+        progress_callback: Callable[[dict], None] | None = None,
     ) -> dict:
         source_path = Path(source).resolve()
         output_path = Path(output).resolve()
@@ -44,30 +46,36 @@ class VideoConverter:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         preset = QUALITY_PRESETS[quality]
 
+        common = [
+            self.ffmpeg,
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(source_path),
+            "-progress",
+            "pipe:1",
+            "-nostats",
+        ]
         if output_format in AUDIO_FORMATS:
-            command = [
-                self.ffmpeg,
-                "-nostdin",
-                "-y",
-                "-i",
-                str(source_path),
-                "-vn",
-                "-map",
-                "0:a:0",
+            maps = ["-vn", "-map", "0:a:0"]
+            copy_command = [*common, *maps, "-c:a", "copy", str(output_path)]
+            encode_command = [
+                *common,
+                *maps,
                 "-b:a",
                 preset["audio_bitrate"],
             ]
         else:
-            command = [
-                self.ffmpeg,
-                "-nostdin",
-                "-y",
-                "-i",
-                str(source_path),
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a?",
+            maps = ["-map", "0:v:0", "-map", "0:a?"]
+            copy_command = [*common, *maps, "-c", "copy"]
+            if output_format == "mp4":
+                copy_command.extend(["-movflags", "+faststart"])
+            copy_command.append(str(output_path))
+            encode_command = [
+                *common,
+                *maps,
                 "-c:v",
                 "libvpx-vp9" if output_format == "webm" else "libx264",
                 "-crf",
@@ -81,40 +89,74 @@ class VideoConverter:
             ]
 
         if output_format == "wav":
-            command.extend(["-vn", "-acodec", "pcm_s16le"])
+            encode_command.extend(["-vn", "-acodec", "pcm_s16le"])
         elif output_format == "flac":
-            command.extend(["-vn", "-acodec", "flac"])
+            encode_command.extend(["-vn", "-acodec", "flac"])
         elif output_format == "aac":
-            command.extend(["-vn", "-acodec", "aac"])
+            encode_command.extend(["-vn", "-acodec", "aac"])
         elif output_format == "mp3":
-            command.extend(["-vn", "-acodec", "libmp3lame"])
-
-        command.append(str(output_path))
+            encode_command.extend(["-vn", "-acodec", "libmp3lame"])
+        encode_command.append(str(output_path))
 
         try:
-            subprocess.run(
-                command,
-                check=True,
-                capture_output=True,
-                timeout=self.timeout_seconds,
-                stdin=subprocess.DEVNULL,
-            )
-        except subprocess.TimeoutExpired as exc:
+            self._run(copy_command, output_path, duration_seconds, progress_callback)
+        except subprocess.CalledProcessError:
             output_path.unlink(missing_ok=True)
-            raise MediaProcessingError("Media processing exceeded the allowed timeout.") from exc
-        except subprocess.CalledProcessError as exc:
-            output_path.unlink(missing_ok=True)
-            error_text = exc.stderr.decode("utf-8", errors="replace").strip()
-            raise MediaProcessingError(
-                "Media processing failed. " + (error_text[-500:] if error_text else "")
-            ) from exc
+            self._run(encode_command, output_path, duration_seconds, progress_callback)
 
         if not output_path.is_file() or output_path.stat().st_size == 0:
             raise MediaProcessingError("Media processing did not produce an output file.")
 
+        if progress_callback:
+            progress_callback({"out_time_seconds": duration_seconds, "speed": None, "complete": True})
         return {
             "path": str(output_path),
             "format": output_format,
             "quality": quality,
             "size_bytes": output_path.stat().st_size,
         }
+
+    def _run(
+        self,
+        command: list[str],
+        output_path: Path,
+        duration_seconds: float | None,
+        progress_callback: Callable[[dict], None] | None,
+    ) -> None:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        progress_values: dict[str, str] = {}
+        assert process.stdout is not None
+        for line in process.stdout:
+            key, separator, value = line.rstrip().partition("=")
+            if not separator:
+                continue
+            progress_values[key] = value
+            if key == "progress" and progress_callback:
+                try:
+                    seconds = int(progress_values.get("out_time_ms", "0")) / 1_000_000
+                except ValueError:
+                    seconds = 0
+                progress_callback({
+                    "out_time_seconds": seconds,
+                    "duration_seconds": duration_seconds,
+                    "speed": progress_values.get("speed"),
+                    "complete": value == "end",
+                })
+        stderr = process.stderr.read() if process.stderr else ""
+        try:
+            return_code = process.wait(timeout=self.timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            process.wait()
+            output_path.unlink(missing_ok=True)
+            raise MediaProcessingError("Media processing exceeded the allowed timeout.") from exc
+        if return_code:
+            output_path.unlink(missing_ok=True)
+            raise subprocess.CalledProcessError(return_code, command, stderr=stderr.encode("utf-8", errors="replace"))

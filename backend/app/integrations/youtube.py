@@ -91,6 +91,7 @@ class YouTubeIntegration:
                 "accepted": True,
                 "id": str(extracted.get("id") or get_video_id(url) or "youtube"),
                 "title": extracted.get("title") or "YouTube video",
+                "duration_seconds": extracted.get("duration"),
                 "thumbnail_url": extracted.get("thumbnail"),
                 "formats": formats,
                 "download_available": bool(formats),
@@ -112,6 +113,10 @@ class YouTubeIntegration:
         output: str | None = None,
         max_filesize: int | None = None,
         cookiefile: str | None = None,
+        format_selector: str | None = None,
+        merge_output_format: str = "mp4",
+        progress_hook=None,
+        postprocessor_hook=None,
     ) -> dict:
         options = {
             "quiet": True,
@@ -130,10 +135,12 @@ class YouTubeIntegration:
             "remote_components": [],
             "js_runtimes": {},
             "extractor_args": {},
-            "format": "bestvideo*+bestaudio/best",
+            "format": format_selector or "bestvideo*+bestaudio/best",
             "outtmpl": output or "%(id)s.%(ext)s",
-            "merge_output_format": "mp4",
+            "merge_output_format": merge_output_format,
             "overwrites": True,
+            "progress_hooks": [progress_hook] if progress_hook else [],
+            "postprocessor_hooks": [postprocessor_hook] if postprocessor_hook else [],
         }
         if max_filesize is not None:
             options["max_filesize"] = max_filesize
@@ -142,12 +149,13 @@ class YouTubeIntegration:
 
     @staticmethod
     def _public_formats(info: dict) -> list[dict]:
-        formats = []
+        formats: dict[str, dict] = {}
+        duration = info.get("duration")
         for item in info.get("formats") or []:
             if item.get("has_drm") or item.get("requested_formats"):
                 continue
             container = (item.get("ext") or "").lower()
-            if container not in {"mp4", "webm", "mkv", "m4a", "mp3", "opus", "wav"}:
+            if not container:
                 continue
             audio_only = item.get("vcodec") == "none" and item.get("acodec") not in {None, "none"}
             video_only = item.get("vcodec") not in {None, "none"}
@@ -158,18 +166,34 @@ class YouTubeIntegration:
             format_id = str(item.get("format_id") or "")
             if not format_id or not re.fullmatch(r"[A-Za-z0-9_-]+", format_id):
                 continue
-            formats.append({
+            exact_size = item.get("filesize")
+            approximate_size = item.get("filesize_approx")
+            bitrate = item.get("tbr") or item.get("vbr") or item.get("abr")
+            estimated_size = exact_size or approximate_size
+            size_source = "exact" if exact_size else "approximate" if approximate_size else None
+            if estimated_size is None and isinstance(bitrate, (int, float)) and isinstance(duration, (int, float)):
+                estimated_size = int(bitrate * 1000 * duration / 8)
+                size_source = "bitrate"
+            formats[format_id] = {
                 "id": format_id,
                 "container": container,
                 "quality": quality,
-                "size_bytes": item.get("filesize") or item.get("filesize_approx"),
+                "height": height if isinstance(height, int) else None,
+                "fps": item.get("fps"),
+                "video_codec": item.get("vcodec") if item.get("vcodec") != "none" else None,
+                "audio_codec": item.get("acodec") if item.get("acodec") != "none" else None,
+                "bitrate_kbps": bitrate,
+                "size_bytes": exact_size,
+                "filesize_approx": approximate_size,
+                "estimated_size_bytes": estimated_size,
+                "size_source": size_source,
+                "has_video": video_only,
+                "has_audio": item.get("acodec") not in {None, "none"},
                 "mime_type": ("audio/" if audio_only else "video/") + container,
-            })
-        # Avoid flooding the UI with every bitrate variant while preserving genuine source formats.
-        unique = {}
-        for item in formats:
-            unique[(item["container"], item["quality"], item["mime_type"])] = item
-        return list(unique.values())
+            }
+        # Format IDs are yt-dlp's selectable stream identifiers. Retain distinct
+        # FPS, codecs, and bitrate variants even at the same resolution.
+        return list(formats.values())
 
     async def _oembed(self, url: str, availability_message: str | None = None, availability_code: str | None = None) -> dict:
         try:
@@ -235,10 +259,38 @@ class YouTubeIntegration:
         }
 
     @classmethod
-    def download(cls, url: str, output_template: str, max_filesize: int, cookie_export: str | None = None) -> Path:
+    def download(
+        cls,
+        url: str,
+        output_template: str,
+        max_filesize: int,
+        cookie_export: str | None = None,
+        video_format_id: str | None = None,
+        audio_format_id: str | None = None,
+        output_format: str = "mp4",
+        progress_hook=None,
+        postprocessor_hook=None,
+    ) -> Path:
         """Download a non-DRM stream using public access or the requesting user's own session."""
+        if video_format_id and not re.fullmatch(r"[A-Za-z0-9_-]+", video_format_id):
+            raise ValueError("The selected video format is invalid.")
+        if audio_format_id and not re.fullmatch(r"[A-Za-z0-9_-]+", audio_format_id):
+            raise ValueError("The selected audio format is invalid.")
+        format_selector = video_format_id or "bestvideo*+bestaudio/best"
+        if video_format_id and audio_format_id:
+            format_selector = f"{video_format_id}+{audio_format_id}"
         with _session_cookiefile(cookie_export) as cookiefile:
-            info = cls._extract(url, True, output_template, max_filesize, cookiefile)
+            info = cls._extract(
+                url,
+                True,
+                output_template,
+                max_filesize,
+                cookiefile,
+                format_selector,
+                output_format,
+                progress_hook,
+                postprocessor_hook,
+            )
         requested = info.get("requested_downloads") or []
         filepath = info.get("filepath") or info.get("_filename")
         if not filepath and requested:

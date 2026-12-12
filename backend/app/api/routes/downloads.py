@@ -27,6 +27,11 @@ def list_download_jobs(db: Session = Depends(get_db)):
             id=job.id,
             status=job.status,
             progress=job.progress,
+            progress_stage=job.progress_stage,
+            downloaded_bytes=job.downloaded_bytes,
+            total_bytes=job.total_bytes,
+            download_speed_bps=job.download_speed_bps,
+            eta_seconds=job.eta_seconds,
             requested_format=job.requested_format,
             requested_quality=job.requested_quality,
             actual_size_bytes=job.actual_size_bytes,
@@ -63,11 +68,32 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
             },
         )
     available_formats = analysis.get("formats", [])
+    selected_format = next(
+        (item for item in available_formats if item.get("id") == payload.source_format_id),
+        None,
+    ) if payload.source_format_id else None
+    if payload.source_format_id and selected_format is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "format_unavailable", "message": "The selected source format is no longer available. Analyze the URL again."},
+        )
+    selected_audio = next(
+        (item for item in available_formats if item.get("id") == payload.audio_format_id),
+        None,
+    ) if payload.audio_format_id else None
+    if payload.audio_format_id and (selected_audio is None or not selected_audio.get("has_audio")):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "audio_format_unavailable", "message": "The selected audio stream is no longer available. Analyze the URL again."},
+        )
     has_video_source = any(item.get("mime_type", "").startswith("video/") for item in available_formats)
     has_audio_source = any(item.get("mime_type", "").startswith("audio/") for item in available_formats)
     video_formats = {"mp4", "webm", "mkv"}
     audio_formats = {"mp3", "wav", "aac", "flac"}
-    if has_audio_source and not has_video_source and payload.format in video_formats:
+    if payload.format in video_formats and (
+        (selected_format is not None and not selected_format.get("has_video"))
+        or (selected_format is None and has_audio_source and not has_video_source)
+    ):
         raise HTTPException(
             status_code=422,
             detail={
@@ -80,6 +106,18 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
             status_code=422,
             detail={"code": "format_unsupported", "message": "The requested output format is not supported."},
         )
+
+    audio_format_id = payload.audio_format_id
+    if selected_format and selected_format.get("has_video") and not selected_format.get("has_audio") and not audio_format_id:
+        best_audio = max(
+            (item for item in available_formats if item.get("has_audio") and not item.get("has_video")),
+            key=lambda item: item.get("bitrate_kbps") or 0,
+            default=None,
+        )
+        audio_format_id = best_audio.get("id") if best_audio else None
+    selected_quality = selected_format.get("quality") if selected_format else payload.quality
+    if selected_format and selected_format.get("fps"):
+        selected_quality = f"{selected_quality or ''} {selected_format['fps']:g} fps".strip()
 
     source_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     media = db.query(MediaMetadata).filter(MediaMetadata.source_url_hash == source_hash).first()
@@ -100,7 +138,8 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         status="pending",
         progress=0,
         requested_format=payload.format,
-        requested_quality=payload.quality,
+        requested_quality=selected_quality,
+        duration_seconds=analysis.get("duration_seconds"),
     )
     db.add(job)
     db.commit()
@@ -109,7 +148,12 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
     try:
         task = celery_app.send_task(
             "app.workers.tasks.process_download_job",
-            args=[str(job.id), url, payload.format, payload.quality, str(user.id) if user else None],
+            args=[
+                str(job.id), url, payload.format, payload.quality,
+                str(user.id) if user else None,
+                payload.source_format_id,
+                audio_format_id,
+            ],
         )
         job.celery_task_id = task.id
     except Exception as exc:
@@ -125,6 +169,11 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         id=job.id,
         status=job.status,
         progress=job.progress,
+        progress_stage=job.progress_stage,
+        downloaded_bytes=job.downloaded_bytes,
+        total_bytes=job.total_bytes,
+        download_speed_bps=job.download_speed_bps,
+        eta_seconds=job.eta_seconds,
         requested_format=job.requested_format,
         requested_quality=job.requested_quality,
         actual_size_bytes=job.actual_size_bytes,
@@ -143,6 +192,11 @@ def get_download_job(job_id: str, db: Session = Depends(get_db)):
         id=job.id,
         status=job.status,
         progress=job.progress,
+        progress_stage=job.progress_stage,
+        downloaded_bytes=job.downloaded_bytes,
+        total_bytes=job.total_bytes,
+        download_speed_bps=job.download_speed_bps,
+        eta_seconds=job.eta_seconds,
         requested_format=job.requested_format,
         requested_quality=job.requested_quality,
         actual_size_bytes=job.actual_size_bytes,

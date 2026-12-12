@@ -14,7 +14,17 @@ export interface MediaAnalysis {
     id: string
     container: string
     quality?: string
+    height?: number
+    fps?: number
+    video_codec?: string
+    audio_codec?: string
+    bitrate_kbps?: number
     size_bytes?: number
+    filesize_approx?: number
+    estimated_size_bytes?: number
+    size_source?: 'exact' | 'approximate' | 'bitrate' | null
+    has_video: boolean
+    has_audio: boolean
     mime_type?: string
   }>
 }
@@ -23,6 +33,11 @@ export interface DownloadJob {
   id: string
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'expired'
   progress: number
+  progress_stage: string
+  downloaded_bytes: number
+  total_bytes: number | null
+  download_speed_bps: number | null
+  eta_seconds: number | null
   requested_format: string | null
   requested_quality: string | null
   actual_size_bytes: number | null
@@ -43,6 +58,24 @@ api.interceptors.request.use((config) => {
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
+
+api.interceptors.response.use(
+  (response) => response,
+  (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      const body: unknown = error.response.data
+      if (typeof body === 'object' && body !== null && 'detail' in body) {
+        const detail = body.detail
+        if (typeof detail === 'object' && detail !== null && 'code' in detail
+          && ['invalid_token', 'authentication_required', 'invalid_user'].includes(String(detail.code))) {
+          localStorage.removeItem('mediaflow_token')
+          window.dispatchEvent(new Event('mediaflow:auth-invalid'))
+        }
+      }
+    }
+    return Promise.reject(error)
+  },
+)
 
 export interface AuthToken {
   access_token: string
@@ -92,11 +125,15 @@ export async function createDownloadJob(
   url: string,
   format: string,
   quality: string,
+  sourceFormatId?: string,
+  audioFormatId?: string,
 ): Promise<DownloadJob> {
   const response = await api.post<DownloadJob>('/downloads/jobs', {
     url,
     format,
     quality,
+    source_format_id: sourceFormatId,
+    audio_format_id: audioFormatId,
   })
   return response.data
 }
