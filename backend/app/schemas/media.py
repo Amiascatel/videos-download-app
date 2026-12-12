@@ -38,7 +38,7 @@ class MediaAnalysisResponse(BaseModel):
     id: str
     title: str
     platform: str
-    duration_seconds: int | None = None
+    duration_seconds: float | None = None
     thumbnail_url: str | None = None
     formats: list[MediaFormat]
     download_available: bool

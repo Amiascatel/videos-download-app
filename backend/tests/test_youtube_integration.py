@@ -59,6 +59,26 @@ def test_youtube_reports_only_real_supported_non_drm_formats(monkeypatch):
     assert [item["id"] for item in result["formats"]] == ["18", "140"]
 
 
+def test_youtube_format_details_keep_distinct_fps_codecs_and_estimate_sizes():
+    formats = YouTubeIntegration._public_formats({
+        "duration": 120,
+        "formats": [
+            {"format_id": "avc30", "ext": "mp4", "height": 1080, "fps": 30, "vcodec": "avc1.640028", "acodec": "none", "tbr": 2400},
+            {"format_id": "avc60", "ext": "mp4", "height": 1080, "fps": 60, "vcodec": "avc1.64002a", "acodec": "none", "tbr": 4200},
+            {"format_id": "m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "filesize_approx": 1_800_000},
+            {"format_id": "drm", "ext": "mp4", "height": 2160, "vcodec": "avc1", "acodec": "none", "has_drm": True},
+        ],
+    })
+
+    by_id = {item["id"]: item for item in formats}
+    assert set(by_id) == {"avc30", "avc60", "m4a"}
+    assert by_id["avc30"]["estimated_size_bytes"] == 36_000_000
+    assert by_id["avc30"]["size_source"] == "bitrate"
+    assert by_id["avc60"]["fps"] == 60
+    assert by_id["avc60"]["video_codec"] == "avc1.64002a"
+    assert by_id["m4a"]["size_source"] == "approximate"
+
+
 def test_youtube_extraction_falls_back_to_metadata(monkeypatch):
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"title": "Preview", "thumbnail_url": "https://img.example/thumb.jpg"}, request=request)
@@ -120,6 +140,47 @@ def test_youtube_extractor_does_not_load_remote_challenge_code(monkeypatch):
     assert captured["remote_components"] == []
     assert captured["js_runtimes"] == {}
     assert captured["cookiefile"] is None
+
+
+def test_youtube_download_requests_the_selected_adaptive_pair_without_reencoding(monkeypatch):
+    captured = {}
+
+    class StubYoutubeDL:
+        def __init__(self, options):
+            captured.update(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def extract_info(self, _url, download=False):
+            assert download is True
+            return {"filepath": captured["outtmpl"]}
+
+    monkeypatch.setattr("app.integrations.youtube.YoutubeDL", StubYoutubeDL)
+    # The fake downloader does not need to create an actual file; patch the
+    # final path existence check to exercise selector construction safely.
+    monkeypatch.setattr("app.integrations.youtube.Path.is_file", lambda _self: True)
+    monkeypatch.setattr("app.integrations.youtube.Path.stat", lambda _self: type("Stat", (), {"st_size": 1})())
+    monkeypatch.setattr(
+        YouTubeIntegration,
+        "_extract",
+        staticmethod(lambda _url, _download, _output, _size, _cookie, selector, merge, *_hooks: captured.update({"format": selector, "merge_output_format": merge}) or {"filepath": "sample.mp4"}),
+    )
+    result = YouTubeIntegration.download(
+        "https://www.youtube.com/watch?v=sample",
+        "sample.%(ext)s",
+        1_000_000,
+        video_format_id="137",
+        audio_format_id="140",
+        output_format="mp4",
+    )
+
+    assert result.name == "sample.mp4"
+    assert captured["format"] == "137+140"
+    assert captured["merge_output_format"] == "mp4"
 
 
 def test_user_cookie_export_is_passed_only_via_temporary_file(monkeypatch):

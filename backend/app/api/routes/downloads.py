@@ -81,7 +81,14 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
         (item for item in available_formats if item.get("id") == payload.audio_format_id),
         None,
     ) if payload.audio_format_id else None
-    if payload.audio_format_id and (selected_audio is None or not selected_audio.get("has_audio")):
+    if payload.audio_format_id and (
+        selected_audio is None
+        or not selected_audio.get("has_audio")
+        or selected_audio.get("has_video")
+        or selected_format is None
+        or not selected_format.get("has_video")
+        or (selected_format and selected_format.get("has_audio"))
+    ):
         raise HTTPException(
             status_code=422,
             detail={"code": "audio_format_unavailable", "message": "The selected audio stream is no longer available. Analyze the URL again."},
@@ -118,6 +125,26 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
     selected_quality = selected_format.get("quality") if selected_format else payload.quality
     if selected_format and selected_format.get("fps"):
         selected_quality = f"{selected_quality or ''} {selected_format['fps']:g} fps".strip()
+    task_source_format_id = payload.source_format_id
+    task_audio_format_id = audio_format_id
+    if payload.format in audio_formats and selected_format:
+        audio_choice = selected_audio
+        if audio_choice is None and selected_format.get("has_audio") and not selected_format.get("has_video"):
+            audio_choice = selected_format
+        if audio_choice is None:
+            audio_choice = max(
+                (item for item in available_formats if item.get("has_audio") and not item.get("has_video")),
+                key=lambda item: item.get("bitrate_kbps") or 0,
+                default=None,
+            )
+        if audio_choice:
+            task_source_format_id = audio_choice["id"]
+            task_audio_format_id = None
+            selected_quality = (
+                f"{round(audio_choice['bitrate_kbps'])} kb/s"
+                if audio_choice.get("bitrate_kbps")
+                else audio_choice.get("container")
+            )
 
     source_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     media = db.query(MediaMetadata).filter(MediaMetadata.source_url_hash == source_hash).first()
@@ -151,8 +178,8 @@ async def create_download_job(payload: DownloadJobCreate, db: Session = Depends(
             args=[
                 str(job.id), url, payload.format, payload.quality,
                 str(user.id) if user else None,
-                payload.source_format_id,
-                audio_format_id,
+                task_source_format_id,
+                task_audio_format_id,
             ],
         )
         job.celery_task_id = task.id

@@ -35,3 +35,35 @@ def test_youtube_analysis_accepts_only_the_separate_user_cookie_session(monkeypa
     # The MediaFlow JWT is not an extractor argument. Only the separately
     # decrypted YouTube session cookie can be provided here.
     assert seen["cookie_export"] is None
+
+
+def test_repeated_analysis_uses_cached_result(monkeypatch):
+    import json
+
+    from app.services import media_analyzer
+
+    class FakeCache:
+        def __init__(self):
+            self.values = {}
+
+        async def get(self, key):
+            return self.values.get(key)
+
+        async def setex(self, key, _ttl, value):
+            self.values[key] = value
+
+    calls = 0
+
+    async def inspect(_self, _url, cookie_export=None):
+        nonlocal calls
+        calls += 1
+        return {"accepted": True, "formats": [], "download_available": False}
+
+    monkeypatch.setattr(media_analyzer, "_analysis_cache", FakeCache())
+    monkeypatch.setattr("app.services.media_analyzer.YouTubeIntegration.inspect", inspect)
+    first = asyncio.run(media_analyzer.analyze_media_url("https://www.youtube.com/watch?v=cached"))
+    second = asyncio.run(media_analyzer.analyze_media_url("https://www.youtube.com/watch?v=cached"))
+
+    assert calls == 1
+    assert first == second
+    assert json.loads(next(iter(media_analyzer._analysis_cache.values.values()))) == first

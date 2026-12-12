@@ -103,6 +103,12 @@ function formatBytes(bytes: number | null | undefined): string {
   return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
 }
 
+function formatOptionSize(item: MediaAnalysis['formats'][number]): string {
+  const bytes = item.estimated_size_bytes ?? item.size_bytes ?? item.filesize_approx
+  if (bytes == null) return 'Size unknown'
+  return item.size_source === 'exact' ? formatBytes(item.size_bytes) : `~${formatBytes(bytes)}`
+}
+
 function formatResolution(height?: number): string {
   if (!height) return 'Audio'
   if (height >= 2160) return `${height}p 4K`
@@ -116,7 +122,7 @@ function sourceFormatLabel(item: MediaAnalysis['formats'][number]): string {
   const details = [formatResolution(item.height), item.container.toUpperCase()]
   if (item.video_codec) details.push(item.video_codec)
   if (item.fps) details.push(`${item.fps} FPS`)
-  details.push(item.has_audio ? 'Audio included' : item.has_video ? 'Needs audio merge' : (item.audio_codec ?? 'Audio'))
+  details.push(item.has_audio ? 'Audio included' : item.has_video ? 'Separate audio' : (item.audio_codec ?? 'Audio'))
   return details.join(' · ')
 }
 
@@ -126,6 +132,7 @@ function progressStageLabel(stage: string): string {
     preparing_download: 'Preparing download',
     downloading: 'Downloading',
     merging_audio_video: 'Merging audio and video',
+    converting: 'Finalizing file',
     finalizing: 'Finalizing file',
     download_ready: 'Download ready',
     failed: 'Processing failed',
@@ -163,15 +170,27 @@ function App() {
   const videoSourceFormats = analysis?.formats.filter((item) => item.has_video) ?? []
   const audioSourceFormats = analysis?.formats.filter((item) => item.has_audio && !item.has_video) ?? []
   const selectableSourceFormats = videoSourceFormats.length ? videoSourceFormats : audioSourceFormats
-  const estimatedDownloadBytes = selectedSourceFormat
-    ? (selectedSourceFormat.estimated_size_bytes ?? selectedSourceFormat.size_bytes ?? selectedSourceFormat.filesize_approx ?? 0)
-      + (selectedSourceFormat.has_video && !selectedSourceFormat.has_audio
-        ? (selectedAudioFormat?.estimated_size_bytes ?? selectedAudioFormat?.size_bytes ?? selectedAudioFormat?.filesize_approx ?? 0)
-        : 0)
-    : 0
-  const sizeIsEstimated = Boolean(selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio)
-    || selectedSourceFormat?.size_source !== 'exact'
-    || (selectedAudioFormat && selectedAudioFormat.size_source !== 'exact')
+  const audioOutputSelected = ['mp3', 'wav', 'aac', 'flac'].includes(format)
+  const estimatedDownloadBytes = audioOutputSelected
+    ? selectedAudioFormat
+      ? (selectedAudioFormat.estimated_size_bytes ?? selectedAudioFormat.size_bytes ?? selectedAudioFormat.filesize_approx ?? 0)
+      : selectedSourceFormat?.mime_type?.startsWith('audio/')
+        ? (selectedSourceFormat.estimated_size_bytes ?? selectedSourceFormat.size_bytes ?? selectedSourceFormat.filesize_approx ?? 0)
+        : 0
+    : selectedSourceFormat
+      ? (selectedSourceFormat.estimated_size_bytes ?? selectedSourceFormat.size_bytes ?? selectedSourceFormat.filesize_approx ?? 0)
+        + (selectedSourceFormat.has_video && !selectedSourceFormat.has_audio
+          ? (selectedAudioFormat?.estimated_size_bytes ?? selectedAudioFormat?.size_bytes ?? selectedAudioFormat?.filesize_approx ?? 0)
+          : 0)
+      : 0
+  const sizeIsEstimated = audioOutputSelected
+    ? selectedAudioFormat
+      ? selectedAudioFormat.size_source !== 'exact' || selectedAudioFormat.container !== format
+      : selectedSourceFormat?.mime_type?.startsWith('audio/') !== true
+    : (Boolean(selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio && audioSourceFormats.length > 0)
+      || selectedSourceFormat?.size_source !== 'exact'
+      || (selectedAudioFormat && selectedAudioFormat.size_source !== 'exact')
+      || Boolean(selectedSourceFormat && selectedSourceFormat.container !== format))
 
   useEffect(() => {
     if (!authenticated) return
@@ -415,7 +434,7 @@ function App() {
                   disabled={loading}
                   className="flex min-h-14 items-center justify-center gap-2 rounded-xl bg-lime px-6 text-sm font-black text-ink transition hover:bg-[#b5f43d] disabled:cursor-wait disabled:opacity-70"
                 >
-                  {loading ? 'Analyzing...' : 'Analyze media'}
+                  {loading ? 'Analyzing video and retrieving formats...' : 'Analyze media'}
                   {!loading && <ArrowRight size={17} />}
                 </button>
               </div>
@@ -451,8 +470,8 @@ function App() {
                   <option value="aac">AAC</option>
                   <option value="flac">FLAC</option>
                 </select>
-                <label className="sr-only" htmlFor="upload-quality">Quality</label>
-                <select id="upload-quality" value={quality} onChange={(event) => setQuality(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm outline-none">
+                <label className="sr-only" htmlFor="upload-quality">Encoding quality</label>
+                <select id="upload-quality" value={conversionQuality} onChange={(event) => setConversionQuality(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm outline-none">
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
                   <option value="high">High</option>
@@ -470,9 +489,10 @@ function App() {
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-bold uppercase tracking-widest text-cyan">{analysis.platform}</p>
                     <h2 className="mt-1 truncate font-bold">{analysis.title}</h2>
+                    {analysis.duration_seconds != null && <p className="mt-1 text-xs text-slate-500">Duration: {Math.floor(analysis.duration_seconds / 60)}:{String(Math.floor(analysis.duration_seconds % 60)).padStart(2, '0')}</p>}
                     <p className="mt-2 text-sm text-slate-400">
                       {analysis.download_available
-                        ? `Source format: ${analysis.formats.map((item) => item.container.toUpperCase()).join(', ')}`
+                        ? `Available streams: ${analysis.formats.length}`
                     : analysis.availability_message
                           ? analysis.availability_message
                         : analysis.metadata_only
@@ -484,33 +504,34 @@ function App() {
                     )}
                   </div>
                 </div>
-                {analysis.download_available && <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <label className="sr-only" htmlFor="output-format">Output format</label>
-                  <select id="output-format" value={format} onChange={(event) => setFormat(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm outline-none">
-                    {analysis.formats[0]?.mime_type?.startsWith('audio/')
-                      ? <>
-                          <option value="mp3">MP3</option>
-                          <option value="wav">WAV</option>
-                          <option value="aac">AAC</option>
-                          <option value="flac">FLAC</option>
-                        </>
-                      : <>
-                          <option value="mp4">MP4</option>
-                          <option value="webm">WEBM</option>
-                          <option value="mkv">MKV</option>
-                          <option value="mp3">MP3</option>
-                          <option value="wav">WAV</option>
-                          <option value="aac">AAC</option>
-                          <option value="flac">FLAC</option>
-                        </>}
-                  </select>
-                  <label className="sr-only" htmlFor="quality">Quality</label>
-                  <select id="quality" value={quality} onChange={(event) => setQuality(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm outline-none">
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
-                  <button type="button" onClick={handleCreateJob} disabled={creatingJob} className="h-11 rounded-xl bg-lime px-5 text-sm font-black text-ink disabled:cursor-wait disabled:opacity-60">{creatingJob ? 'Queuing…' : 'Create job'}</button>
+                {analysis.download_available && <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-xs font-semibold text-slate-400" htmlFor="source-quality">
+                    Available source quality and format
+                    <select id="source-quality" value={sourceFormatId} onChange={(event) => setSourceFormatId(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm text-white outline-none">
+                      {selectableSourceFormats.map((item) => <option key={item.id} value={item.id}>{sourceFormatLabel(item)} | {formatOptionSize(item)}</option>)}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs font-semibold text-slate-400" htmlFor="output-format">
+                    Output container
+                    <select id="output-format" value={format} onChange={(event) => setFormat(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm text-white outline-none">
+                      {videoSourceFormats.length > 0
+                        ? <><option value="mp4">MP4</option><option value="webm">WebM</option><option value="mkv">MKV</option><option value="mp3">MP3 audio</option><option value="wav">WAV audio</option><option value="aac">AAC audio</option><option value="flac">FLAC audio</option></>
+                        : <><option value="mp3">MP3</option><option value="wav">WAV</option><option value="aac">AAC</option><option value="flac">FLAC</option></>}
+                    </select>
+                  </label>
+                  {selectedSourceFormat?.has_video && !selectedSourceFormat.has_audio && audioSourceFormats.length > 0 && (
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-slate-400" htmlFor="audio-quality">
+                      Audio stream to merge
+                      <select id="audio-quality" value={audioFormatId} onChange={(event) => setAudioFormatId(event.target.value)} className="h-11 rounded-xl border border-white/10 bg-ink px-3 text-sm text-white outline-none">
+                        {audioSourceFormats.map((item) => <option key={item.id} value={item.id}>{item.audio_codec ?? item.container.toUpperCase()} | {item.bitrate_kbps ? `${Math.round(item.bitrate_kbps)} kb/s` : item.container.toUpperCase()} | {formatOptionSize(item)}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <div className="flex flex-col justify-end gap-2 text-xs text-slate-400">
+                    <span>{sizeIsEstimated ? 'Estimated download size' : 'Source stream size'}: <strong className="text-white">{sizeIsEstimated ? '~' : ''}{formatBytes(estimatedDownloadBytes)}</strong></span>
+                    {selectedSourceFormat?.has_video && <span>{selectedSourceFormat.video_codec ?? 'Video codec unavailable'}{selectedSourceFormat.fps ? ` ? ${selectedSourceFormat.fps} FPS` : ''}{selectedSourceFormat.has_audio ? ' ? audio included' : ' ? separate audio merged'}</span>}
+                    <button type="button" onClick={handleCreateJob} disabled={creatingJob || !sourceFormatId} className="h-11 rounded-xl bg-lime px-5 text-sm font-black text-ink disabled:cursor-wait disabled:opacity-60">{creatingJob ? 'Queuing...' : 'Create download job'}</button>
+                  </div>
                 </div>}
               </div>
             )}
@@ -519,11 +540,18 @@ function App() {
               <div className="mx-auto mt-4 max-w-3xl rounded-2xl border border-white/10 bg-panel/90 p-4 text-left">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-400">Job {job.id.slice(0, 8)}</span>
-                  <span className="font-bold capitalize text-cyan">{job.status}</span>
+                  <span className="font-bold text-cyan">{progressStageLabel(job.progress_stage)}</span>
                 </div>
                 <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/5">
-                  <div className="h-full rounded-full bg-lime transition-all" style={{ width: `${job.progress}%` }} />
+                  <div className="h-full rounded-full bg-lime transition-all" style={{ width: `${['downloading', 'converting'].includes(job.progress_stage) ? job.progress : 0}%` }} />
                 </div>
+                {job.status !== 'completed' && job.status !== 'failed' && <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+                  {job.progress > 0 && ['downloading', 'converting'].includes(job.progress_stage) && <span>{job.progress}%</span>}
+                  {job.downloaded_bytes > 0 && <span>{formatBytes(job.downloaded_bytes)}{job.total_bytes ? ` / ${formatBytes(job.total_bytes)}` : ' downloaded'}</span>}
+                  {job.download_speed_bps != null && <span>{(job.download_speed_bps / (1024 * 1024)).toFixed(2)} MB/s</span>}
+                  {job.eta_seconds != null && <span>About {job.eta_seconds}s remaining</span>}
+                </div>}
+                {job.status === 'completed' && job.actual_size_bytes != null && <p className="mt-3 text-xs text-slate-400">Final file size: {formatBytes(job.actual_size_bytes)}</p>}
                 {job.status === 'completed' && (
                   <a href={`${import.meta.env.VITE_API_URL ?? '/api/v1'}/downloads/jobs/${job.id}/download`} className="mt-4 flex h-11 items-center justify-center rounded-xl bg-white text-sm font-black text-ink">
                     Download converted file

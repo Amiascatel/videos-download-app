@@ -37,7 +37,8 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
             raise MediaProcessingError("The uploaded source file is unavailable.")
 
         job.status = "processing"
-        job.progress = 10
+        job.progress = 0
+        job.progress_stage = "finalizing"
         job.started_at = datetime.now(timezone.utc)
         db.add(ProcessingHistory(job_id=job.id, from_status="pending", to_status="processing", message="Conversion started"))
         db.commit()
@@ -48,6 +49,7 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
             output_path,
             output_format,
             quality,
+            progress_callback=lambda _detail: None,
         )
 
         storage = StorageService(settings.storage_dir)
@@ -68,6 +70,7 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
         db.add(file_record)
         job.status = "completed"
         job.progress = 100
+        job.progress_stage = "download_ready"
         job.actual_size_bytes = result["size_bytes"]
         job.completed_at = datetime.now(timezone.utc)
         job.expires_at = expires_at
@@ -79,6 +82,7 @@ def _process_local_media(job_id: str, source_path: Path, output_format: str, qua
         if job is not None:
             previous_status = job.status
             job.status = "failed"
+            job.progress_stage = "failed"
             job.error_code = "processing_failed"
             job.error_message = str(exc)
             job.completed_at = datetime.now(timezone.utc)
@@ -119,7 +123,7 @@ def process_download_job(
             return {"error": "job_not_found"}
 
         job.status = "processing"
-        job.progress = 5
+        job.progress = 0
         job.progress_stage = "preparing_download"
         job.downloaded_bytes = 0
         job.total_bytes = None
@@ -130,39 +134,51 @@ def process_download_job(
 
         last_progress_commit = 0.0
 
-        def persist_download_progress(downloaded=0, total=None, speed=None, eta=None, stage="downloading"):
+        def persist_download_progress(downloaded=None, total=None, speed=None, eta=None, stage="downloading", clear_total=False):
             nonlocal last_progress_commit
             now = time.monotonic()
             stage_changed = job.progress_stage != stage
             if not stage_changed and now - last_progress_commit < 0.75:
                 return
             job.progress_stage = stage
-            job.downloaded_bytes = max(0, int(downloaded or 0))
-            job.total_bytes = int(total) if total else None
-            job.download_speed_bps = float(speed) if isinstance(speed, (int, float)) else None
-            job.eta_seconds = int(eta) if isinstance(eta, (int, float)) else None
+            if downloaded is not None:
+                job.downloaded_bytes = max(0, int(downloaded))
+            if total is not None or clear_total:
+                job.total_bytes = int(total) if total else None
+            if isinstance(speed, (int, float)):
+                job.download_speed_bps = float(speed)
+            if isinstance(eta, (int, float)):
+                job.eta_seconds = int(eta)
+            if stage in {"merging_audio_video", "finalizing"}:
+                job.download_speed_bps = None
+                job.eta_seconds = None
             if total and total > 0:
-                job.progress = min(45, 5 + int(min(downloaded, total) / total * 40))
+                job.progress = min(100, int(min(downloaded, total) / total * 100))
             db.commit()
             last_progress_commit = now
 
+        completed_transfer_bytes = 0
+
         def yt_dlp_progress(data):
+            nonlocal completed_transfer_bytes
             status_name = data.get("status")
             if status_name == "finished":
+                completed_transfer_bytes += int(data.get("downloaded_bytes") or 0)
                 persist_download_progress(
-                    data.get("downloaded_bytes"),
-                    data.get("total_bytes") or data.get("total_bytes_estimate"),
+                    completed_transfer_bytes,
+                    completed_transfer_bytes,
                     data.get("speed"),
                     data.get("eta"),
                     "merging_audio_video",
                 )
             elif status_name == "downloading":
                 persist_download_progress(
-                    data.get("downloaded_bytes"),
-                    data.get("total_bytes") or data.get("total_bytes_estimate"),
+                    completed_transfer_bytes + int(data.get("downloaded_bytes") or 0),
+                    completed_transfer_bytes + int(data.get("total_bytes") or data.get("total_bytes_estimate") or 0) or None,
                     data.get("speed"),
                     data.get("eta"),
                     "downloading",
+                    clear_total=True,
                 )
 
         def yt_dlp_postprocessor(data):
@@ -199,7 +215,7 @@ def process_download_job(
                 raise YouTubeAccessError(error_code, error_message) from exc
             if source_path.stat().st_size > settings.max_upload_bytes:
                 raise MediaProcessingError("The source exceeds the allowed file size.")
-            job.progress = 40
+            job.progress = 100
             job.progress_stage = "finalizing"
             db.commit()
         else:
@@ -238,9 +254,18 @@ def process_download_job(
                                         expected_size,
                                         downloaded / elapsed,
                                         (expected_size - downloaded) / (downloaded / elapsed) if expected_size and downloaded else None,
+                                        clear_total=True,
                                     )
                                     db.commit()
                                     last_update = now
+                        elapsed = max(0.001, time.monotonic() - started)
+                        persist_download_progress(
+                            downloaded,
+                            expected_size,
+                            downloaded / elapsed,
+                            (expected_size - downloaded) / (downloaded / elapsed) if expected_size and downloaded else None,
+                            clear_total=True,
+                        )
                 break
             else:
                 raise MediaProcessingError("The source exceeded the allowed redirect limit.")
@@ -248,19 +273,28 @@ def process_download_job(
         if not source_path.is_file():
             raise MediaProcessingError("The authorized source could not be downloaded.")
 
-        job.progress = 45
+        if job.total_bytes:
+            job.progress = 100
         job.progress_stage = "finalizing"
         db.commit()
 
         if output_format in {"mp4", "webm", "mkv", "mp3", "wav", "aac", "flac"}:
-            result = VideoConverter(settings.max_processing_seconds).convert(
-                source_path,
-                output_path,
-                output_format,
-                quality,
-                job.duration_seconds,
-                lambda detail: _update_conversion_progress(db, job, detail),
-            )
+            if source_path.suffix.lower() == f".{output_format}":
+                source_path.replace(output_path)
+                result = {"size_bytes": output_path.stat().st_size}
+            else:
+                job.progress = 0
+                job.progress_stage = "converting"
+                db.commit()
+                result = VideoConverter(settings.max_processing_seconds).convert(
+                    source_path,
+                    output_path,
+                    output_format,
+                    quality,
+                    job.duration_seconds,
+                    lambda detail: _update_conversion_progress(db, job, detail),
+                    preserve_quality=True,
+                )
         else:
             raise MediaProcessingError("The requested format is not allowed.")
 
@@ -310,8 +344,8 @@ def _update_conversion_progress(db, job, detail: dict) -> None:
     duration = detail.get("duration_seconds")
     out_time = detail.get("out_time_seconds")
     if duration and isinstance(out_time, (int, float)):
-        job.progress = max(45, min(95, 45 + int(out_time / duration * 50)))
-    job.progress_stage = "finalizing"
+        job.progress = max(0, min(100, int(out_time / duration * 100)))
+    job.progress_stage = "converting"
     db.commit()
 
 

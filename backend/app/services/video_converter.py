@@ -1,5 +1,8 @@
 import os
+import queue
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -32,6 +35,7 @@ class VideoConverter:
         quality: Literal["low", "medium", "high"] = "medium",
         duration_seconds: float | None = None,
         progress_callback: Callable[[dict], None] | None = None,
+        preserve_quality: bool = False,
     ) -> dict:
         source_path = Path(source).resolve()
         output_path = Path(output).resolve()
@@ -65,7 +69,7 @@ class VideoConverter:
                 *common,
                 *maps,
                 "-b:a",
-                preset["audio_bitrate"],
+                "320k" if preserve_quality else preset["audio_bitrate"],
             ]
         else:
             maps = ["-map", "0:v:0", "-map", "0:a?"]
@@ -79,14 +83,16 @@ class VideoConverter:
                 "-c:v",
                 "libvpx-vp9" if output_format == "webm" else "libx264",
                 "-crf",
-                preset["crf"],
-                "-b:v",
-                preset["video_bitrate"],
+                "18" if preserve_quality else preset["crf"],
                 "-c:a",
                 "libopus" if output_format == "webm" else "aac",
                 "-b:a",
-                preset["audio_bitrate"],
+                "320k" if preserve_quality else preset["audio_bitrate"],
             ]
+            if not preserve_quality:
+                encode_command.extend(["-b:v", preset["video_bitrate"]])
+            elif output_format != "webm":
+                encode_command.extend(["-preset", "veryfast"])
 
         if output_format == "wav":
             encode_command.extend(["-vn", "-acodec", "pcm_s16le"])
@@ -133,7 +139,29 @@ class VideoConverter:
         )
         progress_values: dict[str, str] = {}
         assert process.stdout is not None
-        for line in process.stdout:
+        progress_lines: queue.Queue[str | None] = queue.Queue()
+
+        def read_progress_lines() -> None:
+            for progress_line in process.stdout:
+                progress_lines.put(progress_line)
+            progress_lines.put(None)
+
+        reader = threading.Thread(target=read_progress_lines, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + self.timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.wait()
+                output_path.unlink(missing_ok=True)
+                raise MediaProcessingError("Media processing exceeded the allowed timeout.")
+            try:
+                line = progress_lines.get(timeout=min(0.5, remaining))
+            except queue.Empty:
+                continue
+            if line is None:
+                break
             key, separator, value = line.rstrip().partition("=")
             if not separator:
                 continue
@@ -150,13 +178,7 @@ class VideoConverter:
                     "complete": value == "end",
                 })
         stderr = process.stderr.read() if process.stderr else ""
-        try:
-            return_code = process.wait(timeout=self.timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.wait()
-            output_path.unlink(missing_ok=True)
-            raise MediaProcessingError("Media processing exceeded the allowed timeout.") from exc
+        return_code = process.wait()
         if return_code:
             output_path.unlink(missing_ok=True)
             raise subprocess.CalledProcessError(return_code, command, stderr=stderr.encode("utf-8", errors="replace"))

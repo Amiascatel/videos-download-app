@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 
 
 YOUTUBE_OEMBED_ENDPOINT = "https://www.youtube.com/oembed"
+SUPPORTED_SOURCE_CONTAINERS = {
+    "3gp", "aac", "flac", "m4a", "m4v", "mkv", "mov", "mp3", "mp4",
+    "ogg", "opus", "ts", "wav", "webm",
+}
 
 
 class YouTubeAccessError(RuntimeError):
@@ -152,10 +156,10 @@ class YouTubeIntegration:
         formats: dict[str, dict] = {}
         duration = info.get("duration")
         for item in info.get("formats") or []:
-            if item.get("has_drm") or item.get("requested_formats"):
+            if item.get("has_drm"):
                 continue
             container = (item.get("ext") or "").lower()
-            if not container:
+            if container not in SUPPORTED_SOURCE_CONTAINERS:
                 continue
             audio_only = item.get("vcodec") == "none" and item.get("acodec") not in {None, "none"}
             video_only = item.get("vcodec") not in {None, "none"}
@@ -276,7 +280,7 @@ class YouTubeIntegration:
             raise ValueError("The selected video format is invalid.")
         if audio_format_id and not re.fullmatch(r"[A-Za-z0-9_-]+", audio_format_id):
             raise ValueError("The selected audio format is invalid.")
-        format_selector = video_format_id or "bestvideo*+bestaudio/best"
+        format_selector = video_format_id or audio_format_id or "bestvideo*+bestaudio/best"
         if video_format_id and audio_format_id:
             format_selector = f"{video_format_id}+{audio_format_id}"
         with _session_cookiefile(cookie_export) as cookiefile:

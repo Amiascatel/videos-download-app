@@ -41,6 +41,10 @@ class DirectUrlIntegration:
                     "container": container,
                     "quality": None,
                     "size_bytes": size_bytes,
+                    "estimated_size_bytes": size_bytes,
+                    "size_source": "exact" if size_bytes is not None else None,
+                    "has_video": mime_type.startswith("video/"),
+                    "has_audio": mime_type.startswith("audio/"),
                     "mime_type": mime_type,
                 }
             ],
